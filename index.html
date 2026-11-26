@@ -239,7 +239,7 @@
     .sim-3d-bar { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; } .sim-3d-g { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
     #sim-fs-ov .sim-3d-wrap { height: calc(100vh - 250px); }
     .sim-tecla { display: inline-block; font-size: 10.5px; font-weight: 600; padding: 0 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; color: var(--text2); }
-    .ps2-grid { display: grid; grid-template-columns: 260px 44px 100px 55px minmax(0,1fr) minmax(0,250px) 84px; align-items: center; column-gap: 12px; }
+    .ps2-grid { display: grid; grid-template-columns: 260px 44px 100px 55px minmax(0,1fr) minmax(0,250px) 112px; align-items: center; column-gap: 12px; }
     .ps2-row { display: contents; }
     .ps2-key { font-size: 15px; font-weight: 600; color: var(--text); padding: 8px 0; border-bottom: 1px solid var(--border); overflow-wrap: break-word; }
     .ps2-val { font-size: 14px; font-weight: 500; text-align: right; word-break: break-word; width: 100%; box-sizing: border-box; background: transparent; border: none; color: var(--text); font-family: inherit; outline: none; cursor: text; padding: 8px 6px; border-radius: 4px; border-bottom: 1px solid var(--border); }
@@ -448,7 +448,7 @@
     <div class="login-card">
       <div class="login-logo">
         <img src="icons/logo-aeration.png" alt="Aeration Argentina" />
-        <h1>MAIA <span id="maia-build-label">v.5</span></h1>
+        <h1>MAIA <span id="maia-build-label">v.6</span></h1>
         <p>Manejo de Aeration con IA</p>
       </div>
       <div id="login-error" class="login-error" style="display:none"></div>
@@ -505,7 +505,7 @@
       <img src="icons/logo-aeration.png" alt="Aeration" class="sidebar-logo" id="sidebar-logo-img" />
       <div class="sidebar-header-row">
         <div class="sidebar-header-text">
-          <h1>MAIA <span id="maia-build-label">v.5</span></h1>
+          <h1>MAIA <span id="maia-build-label">v.6</span></h1>
           <p>Manejo de Aeration con IA</p>
         </div>
         <button class="sidebar-toggle desktop-only" onclick="toggleSidebar()" title="Colapsar/expandir"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>
@@ -1515,6 +1515,7 @@
       <div class="card">
         <div class="card-label">Documentos de referencia</div>
         <p style="font-size:13px;color:var(--text2);margin-bottom:12px">Normativas, planillas de cálculo e información general de la empresa, vinculadas desde SharePoint. Los de "Normativa" e "Información general" se adjuntan solos en el Paso 1; los de "Planilla de cálculo" e "Información general" se adjuntan solos en el Paso 2.</p>
+        <div id="procesos-planilla-vigente"></div>
         <div id="procesos-documentos-list"></div>
         <button class="btn btn-secondary" onclick="procesosDocAdd()" style="margin-top:4px">+ Agregar documento</button>
       </div>
@@ -7394,6 +7395,7 @@ async function renderProcesosDocumentos() {
     if (!res.ok || !Array.isArray(rows)) { el.innerHTML = '<p class="hint">Error al cargar documentos.</p>'; return; }
     _procesosDocumentosState = { rows, filtro: filtroPrevio, expandedId: expandedPrevio, expandedDetalle: null, _buscando: buscandoPrevio };
     procesosDocumentosRenderLista();
+    procesosPlanillaCfgRender(rows);
     if (expandedPrevio) procesosDocExpandir(expandedPrevio);
   } catch(e) { el.innerHTML = '<p class="hint">Error al cargar documentos.</p>'; }
 }
@@ -7605,12 +7607,12 @@ async function procesosObtenerHojasPlanilla() {
   try {
     const docs = await procesosGetDocumentosPorCategoria(['planilla_calculo']);
     if (!docs.length) return [];
-    const token = await getMsToken();
-    const dlResp = await fetch(`https://graph.microsoft.com/v1.0/sites/${docs[0].site_id}/drive/items/${docs[0].item_id}/content`, { headers: { Authorization: 'Bearer '+token } });
+    const token = await getMsToken(), vig = await procesosPlanillaVigente(docs);
+    const dlResp = await fetch(`https://graph.microsoft.com/v1.0/sites/${vig.site_id}/drive/items/${vig.item_id}/content`, { headers: { Authorization: 'Bearer '+token } });
     if (!dlResp.ok) return [];
     const buf = await dlResp.arrayBuffer();
     const workbook = XLSX.read(buf, { type: 'array' });
-    _procesosHojasPlanillaCache = workbook.SheetNames || [];
+    _procesosHojasPlanillaCache = (workbook.SheetNames || []).filter(procesosEsHojaUnidad);
     return _procesosHojasPlanillaCache;
   } catch(e) { console.warn('No se pudieron obtener las hojas de la planilla:', e.message); return []; }
 }
@@ -11393,7 +11395,7 @@ function procesosStep2Html(p) {
 
   if (st.trenPropuesto) return procesosStep2TrenPropuestoHtml();
 
-  const nombresHojas = st.workbook.SheetNames;
+  const nombresHojas = st.workbook.SheetNames.filter(procesosEsHojaUnidad);
   // "seleccionadas" tiene que mirar TODAS las claves de dd.hojas, no solo las
   // hojas reales del Excel — una instancia duplicada (ej. "Pozo industrial")
   // vive como su propia clave en dd.hojas pero no aparece en
@@ -11462,6 +11464,9 @@ function procesosStep2Html(p) {
   return `
     <div class="card-label">Paso 2 — Diseñar el proyecto</div>
     ${procesosEscenariosBarraHtml(p)}
+    ${procesosPlanillaBarraHtml(p)}
+    ${procesosModoBarraHtml(p)}
+    ${procesosCriteriosCardHtml(p)}
     <div id="procesos-step2-status"></div>
     ${st.sugerenciaError ? `
     <div class="card" style="margin:6px 0;border-color:var(--red)">
@@ -11476,7 +11481,7 @@ function procesosStep2Html(p) {
       ${ordenadas.length ? `<button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosStep2ToggleBalanceTren()" title="Calcula cómo entra y cómo sale cada parámetro (DBO, DQO, SST...) en cada unidad y en todo el tren, con las eficiencias de remoción">📊 Balance de parámetros del tren</button>` : ''}
       ${ordenadas.length ? `<button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosStep2ExportarExcel()" title="Baja un Excel con una hoja por unidad del tren, con los valores que tiene definidos en este momento (y su unidad, origen, motivo y fórmula)">📥 Descargar valores (Excel)</button>` : ''}
       ${ordenadas.length ? `<input type="file" id="procesos-step2-imp-file" accept=".xlsx" style="display:none" onchange="procesosStep2ImportarExcel(this)" /><button class="btn btn-secondary btn-sm" style="width:auto" onclick="document.getElementById('procesos-step2-imp-file').click()" title="Carga valores desde un Excel con el mismo formato que baja Descargar valores (una hoja por unidad, columnas Ref / Parámetro / Valor). Antes de aplicar te muestra qué cambia y podés destildar lo que no quieras.">📤 Importar valores (Excel)</button>` : ''}
-      ${ordenadas.length ? `<button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosStep2DefinirTodas()" title="Define los valores de las unidades que todavía no están definidas, en orden y en una sola pasada por unidad">✦ Definir valores de todas las unidades</button>` : ''}
+      ${ordenadas.length ? `<button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosStep2DefinirTodas()" title="Define los valores de las unidades que todavía no están definidas, en orden y en una sola pasada por unidad">${procesosModoConsulta(p) ? '✦ Proponer valores, unidad por unidad' : '✦ Definir valores de todas las unidades'}</button>` : ''}
       ${ordenadas.length ? `<button class="btn btn-secondary btn-sm" style="width:auto;color:var(--red)" onclick="procesosStep2BorrarValores()" title="Borra los valores definidos de todas las unidades para poder volver a definirlos desde cero (se conservan el tren, las conexiones, las fórmulas y filas propias)">🗑 Borrar valores definidos</button>` : ''}
     </div>
     ${(ordenadas.length && st.balanceTrenVisible && st.balance) ? `<div class="card" style="margin:6px 0 12px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><div class="card-label">Balance de parámetros del tren</div><div style="display:flex;gap:6px"><button class="btn btn-secondary btn-sm" onclick="procesosStep2BalanceRefrescar()">↻ Actualizar</button><button class="btn btn-secondary btn-sm" onclick="procesosStep2ToggleBalanceTren()">✕ Cerrar</button></div></div>${procesosStep2BalanceTrenHtml(st.balance)}</div>` : ''}
@@ -12068,7 +12073,9 @@ async function procesosStep2CargarPlanilla(forzarSugerencia) {
   try {
     const docs = await procesosGetDocumentosPorCategoria(['planilla_calculo']);
     if (!docs.length) throw new Error('No hay ninguna planilla de diseño vinculada en Cfg Procesos IA (documento con categoría "Planilla de cálculo").');
-    const doc = docs[0];
+    const doc = await procesosPlanillaDeProyecto(p, docs);
+    if (!doc) throw new Error('No encuentro la planilla con la que se armó este proyecto. Volvé a agregarla en Cfg Procesos IA (Documentos de referencia).');
+    st.planillaDocs = docs;
     st.loadingMsg = `Descargando ${doc.nombre}...`; renderProcesosStepContent();
     const token = await getMsToken();
     const dlResp = await fetch(`https://graph.microsoft.com/v1.0/sites/${doc.site_id}/drive/items/${doc.item_id}/content`, { headers: { Authorization: 'Bearer ' + token } });
@@ -12076,6 +12083,7 @@ async function procesosStep2CargarPlanilla(forzarSugerencia) {
     const buf = await dlResp.arrayBuffer();
     const workbook = XLSX.read(buf, { type: 'array', cellFormula: true });
     st.workbook = workbook;
+    await procesosPlanillaAnotar(p, doc);
     // La planilla se vuelve a bajar de SharePoint cada vez que se llega acá
     // (incluido "Volver a sugerir con IA"): se descarta todo lo derivado de la
     // versión anterior (modelos de celdas y el cálculo de HyperFormula) para
@@ -12101,7 +12109,7 @@ async function procesosStep2CargarPlanilla(forzarSugerencia) {
       const apiKey = getApiKey();
       if (apiKey) {
         try {
-          const firmas = workbook.SheetNames.map(nombre => {
+          const firmas = workbook.SheetNames.filter(procesosEsHojaUnidad).map(nombre => {
             const model = procesosStep2BuildModel(workbook.Sheets[nombre]);
             st.hojaModels[nombre] = model;
             const labels = model.cells.slice(0, 15).map(c => c.label).filter(Boolean);
@@ -12175,6 +12183,348 @@ async function procesosStep2CargarPlanilla(forzarSugerencia) {
     st.loading = false; st.error = e.message;
     if (procesosCurrentProyecto === p) renderProcesosStepContent();
   }
+}
+
+// ═══ Procesos IA · Paso 2: versión de planilla por proyecto ═══
+// MAIA guarda los valores de cada proyecto POR CELDA. Por eso cada proyecto recuerda con qué planilla se armó (diseno_data.planilla) y la sigue usando aunque después se cambie
+// la planilla para proyectos nuevos. En Cfg Procesos IA se elige cuál es la "planilla para proyectos nuevos". La que estaba al estrenar esto queda como "anterior": es la de los proyectos ya empezados.
+const PROCESOS_HOJAS_NO_UNIDAD = ['Guía', 'Cambios', 'Alfa-Beta', 'Coeficientes cinéticos', 'Dotaciones', 'Cloacal'];
+const procesosEsHojaUnidad = n => !PROCESOS_HOJAS_NO_UNIDAD.includes(n);
+const procesosPlanillaClave = () => 'procesos_planillas_' + currentEmpresa + '_cfg';   // (no termina en _SAS: no se hereda de AA)
+const procesosPlanillaRef = d => ({ id: d.id || null, site_id: d.site_id, item_id: d.item_id, nombre: d.nombre || 'Planilla' });
+async function procesosPlanillasCfg(docs) {
+  let cfg = null;
+  const raw = await supaConfigGetSeguro(procesosPlanillaClave());   // si no se puede leer, tira error: es mejor que elegir una planilla equivocada
+  try { cfg = raw ? JSON.parse(raw) : null; } catch (e) { cfg = null; }
+  if ((!cfg || !cfg.vigente) && docs.length) {
+    const orden = docs.slice().sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));   // la más vieja es la que se venía usando
+    cfg = { vigente: procesosPlanillaRef(orden[0]), anterior: procesosPlanillaRef(orden[0]) };
+    try { await supaConfigSet(procesosPlanillaClave(), JSON.stringify(cfg)); } catch (e) { console.warn('No se pudo guardar la planilla vigente:', e.message); }
+  }
+  return cfg;
+}
+const procesosPlanillaDocDe = (docs, ref) => ref ? (docs.find(d => d.item_id === ref.item_id) || (ref.item_id && ref.site_id ? ref : null)) : null;
+async function procesosPlanillaVigente(docs) { const cfg = await procesosPlanillasCfg(docs); return procesosPlanillaDocDe(docs, cfg && cfg.vigente) || docs[0]; }
+const procesosPlanillaConTrabajo = dd => !!(dd && ((dd.orden || []).length || Object.values(dd.hojas || {}).some(h => h && (h.confirmada || Object.keys(h.valores || {}).length))));
+async function procesosPlanillaDeProyecto(p, docs) {
+  const dd = p.diseno_data || {};
+  if (dd.planilla && dd.planilla.item_id) return procesosPlanillaDocDe(docs, dd.planilla);
+  const cfg = await procesosPlanillasCfg(docs), conTrabajo = procesosPlanillaConTrabajo(dd);
+  return procesosPlanillaDocDe(docs, conTrabajo ? cfg && cfg.anterior : cfg && cfg.vigente) || docs[0];
+}
+// Anota en el proyecto con qué planilla quedó (se llama después de bajarla bien)
+async function procesosPlanillaAnotar(p, doc) {
+  if (p.diseno_data && p.diseno_data.planilla && p.diseno_data.planilla.item_id) return;
+  await procesosSaveProyecto({ diseno_data: Object.assign({}, p.diseno_data, { planilla: procesosPlanillaRef(doc) }) }, p);
+}
+function procesosPlanillaBarraHtml(p) {
+  const st = procesosStep2State, actual = (p.diseno_data || {}).planilla, docs = st.planillaDocs || [];
+  if (!actual) return '';
+  const otras = docs.filter(d => d.item_id !== actual.item_id);
+  return `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--text2);margin:2px 0 6px"><span>📄 Planilla de este proyecto: <b>${esc(actual.nombre || '')}</b></span>${otras.length ? `<select style="width:auto;font-size:12px;padding:3px 8px" onchange="procesosPlanillaCambiar(this.value); this.value=''"><option value="">Cambiar…</option>${otras.map(d => `<option value="${esc(d.item_id)}">${esc(d.nombre)}</option>`).join('')}</select>` : ''}</div>`;
+}
+async function procesosPlanillaCambiar(itemId) {
+  const p = procesosCurrentProyecto, st = procesosStep2State, doc = (st.planillaDocs || []).find(d => d.item_id === itemId); if (!p || !doc) return;
+  const dd = Object.assign({}, p.diseno_data);
+  if (procesosPlanillaConTrabajo(dd) && !confirm(`Cambiar a "${doc.nombre}" REINICIA el Paso 2 de este proyecto: se borran el tren, los valores definidos, las conexiones y el chat de cada unidad, porque las celdas de una planilla no son las de la otra.\n\nSe conservan los criterios generales.\n\n¿Cambiar de planilla? No se puede deshacer.`)) return;
+  ['hojas', 'orden', 'mapeos', 'ponderaciones', 'cumplimiento', 'moduloCompacto', 'balance'].forEach(k => delete dd[k]);
+  dd.planilla = procesosPlanillaRef(doc);
+  await procesosSaveProyecto({ diseno_data: dd }, p);
+  if (procesosCurrentProyecto !== p) return;
+  procesosStep2State.proyectoId = null; procesosStep2ResetIfNeeded(p);
+  await procesosStep2CargarPlanilla(false);
+}
+// Cfg Procesos IA: cuál es la planilla para los proyectos nuevos
+async function procesosPlanillaCfgRender(rows) {
+  const el = document.getElementById('procesos-planilla-vigente'); if (!el) return;
+  const docs = (rows || []).filter(d => d.categoria === 'planilla_calculo' && d.item_id && d.site_id);
+  if (!docs.length) { el.innerHTML = ''; return; }
+  try {
+    const todas = await procesosGetDocumentosPorCategoria(['planilla_calculo']), cfg = await procesosPlanillasCfg(todas);
+    const nom = r => r ? ((todas.find(d => d.item_id === r.item_id) || r).nombre || '') : '';
+    el.innerHTML = `<div style="border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px;margin-bottom:10px"><label>Planilla de cálculo para proyectos NUEVOS</label><select style="font-size:13px" onchange="procesosPlanillaCfgElegir(this.value)">${todas.map(d => `<option value="${esc(d.item_id)}" ${cfg && cfg.vigente && cfg.vigente.item_id === d.item_id ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select><div class="hint" style="margin:6px 0 0">Cada proyecto sigue usando la planilla con la que se armó. Los proyectos empezados antes de esta función usan "${esc(nom(cfg && cfg.anterior))}". Para una planilla con otra distribución, agregala como documento nuevo: no reemplaces el archivo de la anterior.</div></div>`;
+  } catch (e) { el.innerHTML = `<p class="hint">No pude leer qué planilla está vigente: ${esc(e.message)}</p>`; }
+}
+async function procesosPlanillaCfgElegir(itemId) {
+  try {
+    const todas = await procesosGetDocumentosPorCategoria(['planilla_calculo']), doc = todas.find(d => d.item_id === itemId), cfg = await procesosPlanillasCfg(todas); if (!doc) return;
+    await supaConfigSet(procesosPlanillaClave(), JSON.stringify({ vigente: procesosPlanillaRef(doc), anterior: (cfg && cfg.anterior) || procesosPlanillaRef(doc) }));
+    _procesosHojasPlanillaCache = null; _casoPlan = null;
+  } catch (e) { alert('No se pudo guardar: ' + e.message); }
+}
+
+// ═══ Procesos IA · Paso 2: "consultame antes" ═══
+// Modo "Consultame antes" (por defecto): la IA PROPONE los valores adoptados, el diseñador revisa, corrige o fija, y recién ahí se aplica. Modo "Hacelo y mostrame": como antes.
+const procesosModoConsulta = p => ((p && p.diseno_data) || {}).modo_consulta !== false;
+async function procesosSetModo(consulta) {
+  const p = procesosCurrentProyecto;
+  await procesosSaveProyecto({ diseno_data: Object.assign({}, p.diseno_data, { modo_consulta: !!consulta }) }, p);
+  procesosStep2State.vista = null; renderProcesosStepContent();
+}
+function procesosModoBarraHtml(p) {
+  const c = procesosModoConsulta(p), b = (v, t, d) => `<button class="btn btn-sm ${c === v ? 'btn-primary' : 'btn-secondary'}" style="width:auto" title="${esc(d)}" onclick="procesosSetModo(${v})">${t}</button>`;
+  return `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:4px 0 8px"><span class="hint" style="margin:0">La IA:</span>${b(true, '🙋 Consultame antes', 'Propone los valores y no aplica nada hasta que lo apruebes (también en el chat de cada unidad)')}${b(false, '⚡ Hacelo y mostrame', 'Adopta los valores y calcula de una, como antes')}</div>`;
+}
+
+// ── Criterios generales del proyecto ──
+function procesosCriterios(p) { const c = ((p && p.diseno_data) || {}).criterios; return c && Array.isArray(c.items) ? c : { items: [], confirmados: false }; }
+function procesosCriteriosTxt(p) {
+  const c = procesosCriterios(p); if (!c.confirmados || !c.items.length) return '';
+  return '\n\nCRITERIOS GENERALES DEL PROYECTO (confirmados por el diseñador: respetalos en todas las unidades; si alguno impide cumplir un rango o un requerimiento, NO te apartes de él: avisalo en "reply" y proponé alternativas):\n' + c.items.filter(i => i.nombre).map(i => `- ${i.nombre}: ${i.valor}`).join('\n') + '\n';
+}
+async function procesosCriteriosGuardar(cambios, p0) {
+  const p = p0 || procesosCurrentProyecto;
+  await procesosSaveProyecto({ diseno_data: Object.assign({}, p.diseno_data, { criterios: Object.assign({}, procesosCriterios(p), cambios) }) }, p);
+}
+function procesosCriteriosCampo(id, campo, valor) { const c = procesosCriterios(procesosCurrentProyecto); procesosCriteriosGuardar({ items: c.items.map(i => i.id === id ? Object.assign({}, i, { [campo]: valor, editado: true }) : i), confirmados: false }).then(renderProcesosStepContent); }
+function procesosCriteriosAgregar() { const c = procesosCriterios(procesosCurrentProyecto); procesosStep2State.criteriosAbierto = true; procesosCriteriosGuardar({ items: c.items.concat([{ id: procesosNuevoId(), nombre: '', valor: '', motivo: '', editado: true }]), confirmados: false }).then(renderProcesosStepContent); }
+function procesosCriteriosQuitar(id) { const c = procesosCriterios(procesosCurrentProyecto); procesosCriteriosGuardar({ items: c.items.filter(i => i.id !== id), confirmados: false }).then(renderProcesosStepContent); }
+function procesosCriteriosConfirmar() {
+  const c = procesosCriterios(procesosCurrentProyecto), items = c.items.filter(i => String(i.nombre || '').trim() && String(i.valor || '').trim());
+  if (!items.length) { alert('Cargá al menos un criterio con nombre y valor.'); return; }
+  const incompletos = c.items.length - items.length;
+  if (incompletos && !confirm(`Hay ${incompletos} criterio(s) sin nombre o sin valor: se van a quitar. ¿Confirmar el resto?`)) return;
+  procesosStep2State.criteriosAbierto = false;
+  procesosCriteriosGuardar({ items, confirmados: true, fecha: new Date().toISOString() }).then(renderProcesosStepContent);
+}
+const PROCESOS_TOOL_CRITERIOS = { name: 'proponer_criterios', description: 'Criterios generales de diseño del proyecto, para que el diseñador los revise antes de dimensionar cada unidad.', input_schema: { type: 'object', properties: { criterios: { type: 'array', items: { type: 'object', properties: { nombre: { type: 'string', description: 'Corto, ej. "Temperatura de diseño del efluente (invierno)".' }, valor: { type: 'string', description: 'El valor o la decisión, con unidad, ej. "15 °C" o "1 + 1 de reserva".' }, motivo: { type: 'string', description: 'De dónde sale, en una frase. Si es una suposición tuya, empezá con "Suposición:".' } }, required: ['nombre', 'valor', 'motivo'] } }, preguntas: { type: 'array', items: { type: 'string' }, description: 'Dudas concretas para el diseñador cuya respuesta cambia el diseño (máximo 5).' } }, required: ['criterios'] } };
+async function procesosCriteriosProponer() {
+  const p = procesosCurrentProyecto, st = procesosStep2State; if (st.criteriosOcupado) return;
+  const apiKey = getApiKey(); if (!apiKey) { alert('API key no disponible.'); return; }
+  st.criteriosOcupado = true; st.criteriosAbierto = true; st.criteriosError = ''; renderProcesosStepContent();
+  try {
+    const dd = p.diseno_data || {}, previos = procesosCriterios(p).items.filter(i => i.editado && i.nombre);
+    const tren = (dd.orden || []).filter(n => dd.hojas && dd.hojas[n] && dd.hojas[n].seleccionada).map(n => { const h = dd.hojas[n]; return `- ${n}${h.material ? ' (' + (PROCESOS_MATERIALES[h.material] || h.material) + (h.geometria ? ', ' + (PROCESOS_GEOMETRIAS[h.geometria] || h.geometria) : '') + ')' : ''}`; }).join('\n');
+    let lecciones = ''; try { lecciones = procesosResumenLecciones(await procesosGetLecciones()); } catch (e) { /* sin lecciones */ }
+    const prompt = `Antes de dimensionar las unidades de una planta de tratamiento, proponé los CRITERIOS GENERALES DE DISEÑO del proyecto: solo las decisiones transversales que afectan a varias unidades y que conviene que el diseñador confirme primero (entre 6 y 12). Por ejemplo: caudal de diseño y factor de pico, horas de vuelco, temperaturas de invierno y verano, altitud, líneas y redundancia, equipos de reserva, material y forma constructiva, alturas máximas o restricciones de terreno, margen sobre rangos, calidad de salida buscada respecto del límite legal. NO propongas parámetros propios de una sola unidad (se definen después, unidad por unidad). No inventes datos del cliente: si falta un dato, proponelo como "Suposición:" o ponelo en "preguntas".\n\nDATOS DEL PROYECTO:\n${procesosResumenCampos(p)}\n\n${procesosRequerimientosDisenoTxt(p, 'tren') || ''}\nTREN DE TRATAMIENTO:\n${tren || '(todavía sin definir)'}\n\n${procesosChatGeneralResumenTxt(p) || ''}${lecciones ? '\nLecciones aprendidas de la empresa:\n' + lecciones : ''}${previos.length ? '\n\nEl diseñador ya cargó o corrigió estos criterios: NO los cambies ni los repitas:\n' + previos.map(i => `- ${i.nombre}: ${i.valor}`).join('\n') : ''}`;
+    const resp = await procesosIAFetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body: JSON.stringify({ model: procesosModelo(), max_tokens: 4000, tools: [PROCESOS_TOOL_CRITERIOS], tool_choice: { type: 'tool', name: PROCESOS_TOOL_CRITERIOS.name }, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }] }) });
+    if (!resp.ok) { const e = await resp.json().catch(() => ({})); throw new Error((e.error && e.error.message) || 'Error de la IA'); }
+    const data = await resp.json(), tu = (data.content || []).find(c => c.type === 'tool_use');
+    const nuevos = ((tu && tu.input && tu.input.criterios) || []).filter(c => c && c.nombre).map(c => ({ id: procesosNuevoId(), nombre: String(c.nombre).slice(0, 140), valor: String(c.valor == null ? '' : c.valor).slice(0, 200), motivo: String(c.motivo || '').slice(0, 300) }));
+    if (!nuevos.length) throw new Error('La IA no devolvió criterios. Probá de nuevo.');
+    const ya = new Set(previos.map(i => procesosNormTxt(i.nombre)));
+    await procesosCriteriosGuardar({ items: previos.concat(nuevos.filter(n => !ya.has(procesosNormTxt(n.nombre)))), preguntas: ((tu.input || {}).preguntas || []).slice(0, 5).map(String), confirmados: false }, p);
+  } catch (e) { st.criteriosError = e.message; }
+  st.criteriosOcupado = false; if (procesosCurrentProyecto === p) renderProcesosStepContent();
+}
+function procesosCriteriosCardHtml(p) {
+  const c = procesosCriterios(p), st = procesosStep2State, abierto = st.criteriosAbierto != null ? st.criteriosAbierto : (!c.confirmados && procesosModoConsulta(p));
+  const estado = c.confirmados ? `<span style="color:var(--green)">✓ confirmados (${c.items.length})</span>` : c.items.length ? '<span style="color:#b8860b">sin confirmar</span>' : '<span class="hint" style="margin:0">todavía sin definir</span>';
+  const fila = i => `<div style="display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap;padding:5px 0;border-top:1px solid var(--border)"><input value="${esc(i.nombre)}" placeholder="Criterio" style="flex:2;min-width:180px;font-size:13px" onchange="procesosCriteriosCampo('${i.id}','nombre',this.value)" /><input value="${esc(i.valor)}" placeholder="Valor o decisión" style="flex:2;min-width:150px;font-size:13px" onchange="procesosCriteriosCampo('${i.id}','valor',this.value)" /><button class="btn btn-secondary btn-sm" style="width:auto" title="Quitar" onclick="procesosCriteriosQuitar('${i.id}')">✕</button>${i.motivo ? `<div class="hint" style="margin:0;flex-basis:100%;font-size:11.5px">${esc(i.motivo)}</div>` : ''}</div>`;
+  return `<div class="card" style="margin:6px 0 12px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;cursor:pointer" onclick="procesosStep2State.criteriosAbierto=${!abierto};renderProcesosStepContent()"><div class="card-label" style="margin:0">${abierto ? '▾' : '▸'} Criterios generales del proyecto</div>${estado}</div>
+    ${abierto ? `<p class="hint" style="margin:6px 0">Las decisiones que valen para toda la planta. Confirmalos antes de definir las unidades: la IA los respeta en cada una.</p>
+    ${c.items.map(fila).join('')}
+    ${(c.preguntas || []).length ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(234,170,0,.12);font-size:12.5px"><b>La IA te pregunta:</b>${c.preguntas.map(q => `<div>• ${esc(q)}</div>`).join('')}<div class="hint" style="margin:4px 0 0">Respondé agregando o corrigiendo un criterio; al volver a proponer, lo que cargaste se respeta.</div></div>` : ''}
+    ${st.criteriosError ? `<p class="hint" style="color:var(--red)">✕ ${esc(st.criteriosError)}</p>` : ''}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn btn-secondary btn-sm" style="width:auto" ${st.criteriosOcupado ? 'disabled' : ''} onclick="procesosCriteriosProponer()">${st.criteriosOcupado ? '⏳ Pensando…' : c.items.length ? '✦ Volver a proponer (respeta lo que cargaste)' : '✦ Proponer criterios con IA'}</button><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosCriteriosAgregar()">+ Agregar</button>${c.items.length && !c.confirmados ? '<button class="btn btn-green btn-sm" style="width:auto" onclick="procesosCriteriosConfirmar()">✓ Confirmar criterios</button>' : ''}</div>` : ''}</div>`;
+}
+
+// ── Valores fijados por el diseñador ──
+let _procesosStep2Fijados = null;   // celdas que la IA no puede tocar en el pedido en curso
+const procesosFijados = h => new Set((h && h.fijados) || []);
+async function procesosStep2GuardarSinDesconfirmar(nombre, mutar, p0) {
+  const p = p0 || procesosCurrentProyecto, dd = Object.assign({}, p.diseno_data); dd.hojas = Object.assign({}, dd.hojas);
+  const h = Object.assign({ seleccionada: true, valores: {}, chat: [], confirmada: false }, dd.hojas[nombre]);
+  mutar(h); dd.hojas[nombre] = h; clearTimeout(_procesosSaveTimeout);
+  await procesosSaveProyecto({ diseno_data: dd }, p); return h;
+}
+// Aplica o quita el candado en un objeto de hoja. Una celda conectada (Paso 1 / otra unidad) o calculada queda además "pisada" con su valor actual, para que nada la vuelva a cambiar.
+function procesosFijarEn(h, nombre, ref, fijar) {
+  const s = procesosFijados(h), forzo = new Set(h.fijadosForzo || []);
+  if (fijar) {
+    s.add(ref);
+    const model = procesosStep2State.hojaModels[nombre], c = model && model.cells.find(x => x.ref === ref), mapeada = ((((procesosCurrentProyecto.diseno_data || {}).mapeos || {})[nombre]) || []).some(m => m.celda === ref);
+    if (c && (mapeada || c.isFormula) && !(h.celdasForzadas || []).includes(ref) && !(h.formulas || {})[ref]) {
+      const v = procesosStep2ValorGuardable(procesosStep2GetHF(nombre).getCellValue({ sheet: 0, row: c.row, col: c.col }));
+      if (v != null) { h.celdasForzadas = (h.celdasForzadas || []).concat([ref]); h.valores = Object.assign({}, h.valores, { [ref]: v }); forzo.add(ref); }
+    }
+  } else {
+    s.delete(ref);
+    if (forzo.has(ref)) { forzo.delete(ref); h.celdasForzadas = (h.celdasForzadas || []).filter(x => x !== ref); }   // vuelve a alimentarse de su origen
+  }
+  h.fijados = [...s]; h.fijadosForzo = [...forzo];
+}
+async function procesosStep2Fijar(nombre, ref, fijar) {
+  await procesosStep2GuardarSinDesconfirmar(nombre, h => procesosFijarEn(h, nombre, ref, fijar));
+  procesosStep2RenderHojaPanel();
+}
+function procesosListaFijadosTxt(model, hf, h) {
+  return model.cells.filter(c => procesosFijados(h).has(c.ref)).map(c => `${c.ref} ${c.label} = ${procesosStep2ValorTexto(hf.getCellValue({ sheet: 0, row: c.row, col: c.col }))}${c.unidad ? ' ' + c.unidad : ''}`);
+}
+// Texto que se agrega al pedido de la IA en cada unidad
+function procesosA1PromptExtra(nombre, h, model, hf, consulta, esAuto) {
+  const p = procesosCurrentProyecto; let t = procesosCriteriosTxt(p);
+  const fij = procesosListaFijadosTxt(model, hf, h);
+  if (fij.length) t += `\n\nVALORES FIJADOS POR EL DISEÑADOR en esta unidad (son decisiones suyas, no errores: ${esAuto ? 'NO los podés cambiar' : 'no los cambies salvo que este mensaje del usuario te lo pida expresamente'}; si por ellos algo queda fuera de rango, NO lo "corrijas" tocándolos: avisalo en "reply" y proponé alternativas con su efecto):\n` + fij.map(x => '- ' + x).join('\n') + '\n';
+  if (consulta) {
+    t += '\n\nMODO CONSULTA: lo que mandes en "acciones" es una PROPUESTA; no se aplica nada hasta que el diseñador la apruebe. En el "motivo" de cada acción decí en una frase simple de dónde sale el valor (Paso 1, requerimiento del pliego, rango de la planilla, criterio general confirmado, proyecto de referencia, o, si lo estás suponiendo, empezá con "Suposición:"). En "reply" sé breve (no repitas la lista de valores) y, si hay una decisión de diseño con alternativas razonables, preguntala ahí con el efecto de cada una. Si el usuario solo pregunta algo, respondé sin acciones.';
+    const pr = h.propuesta;
+    if (pr && (pr.items || []).length) t += '\n\nPROPUESTA PENDIENTE (todavía sin aplicar; si el usuario pide cambios, mandá en "acciones" SOLO las celdas que cambian respecto de ella):\n' + pr.items.map(i => `- ${i.ref} ${i.label}: ${i.formula ? i.formula : i.valor}${i.incluir ? '' : ' (el diseñador la destildó)'}`).join('\n');
+  }
+  return t;
+}
+
+// ── Propuesta de valores ──
+const procesosRefDeAccion = a => String((a && (a.tipo === 'buscar_objetivo' ? a.variar : a.celda)) || '').trim().toUpperCase();
+// Prueba las acciones sobre la planilla, mide y la deja como estaba
+function procesosPropuestaCalcular(nombre, acciones) {
+  const model = procesosStep2State.hojaModels[nombre], hf = procesosStep2GetHF(nombre), shf = procesosStep2State.hfShared, at = c => ({ sheet: 0, row: c.row, col: c.col });
+  const lee = () => { const o = {}; model.cells.forEach(c => { o[c.ref] = hf.getCellValue(at(c)); }); return o; };
+  const antes = lee(), snap = [...new Set(acciones.map(procesosRefDeAccion))].map(r => model.cells.find(c => c.ref === r)).filter(Boolean).map(c => ({ c, s: hf.getCellSerialized(at(c)) }));
+  let despues = antes, fallidas = [], problemas = [];
+  const blq = _procesosStep2Fijados; _procesosStep2Fijados = null;
+  try { const ej = procesosStep2EjecutarAcciones(model, hf, acciones, null); fallidas = ej.fallidas; if (shf) shf.rebuildAndRecalculate(); despues = lee(); problemas = procesosStep2DetectarProblemas(nombre); }
+  finally {
+    _procesosStep2Fijados = blq;
+    try { snap.forEach(({ c, s }) => hf.setCellContents(at(c), [[s === undefined ? null : s]])); if (shf) shf.rebuildAndRecalculate(); } catch (e) { console.warn('No se pudo deshacer la prueba:', e.message); }
+  }
+  return { antes, despues, fallidas, problemas };
+}
+const procesosIgualV = (a, b) => (typeof a === 'number' && typeof b === 'number') ? Math.abs(a - b) <= Math.max(1e-9, Math.abs(a) * 1e-6) : String(a == null ? '' : a) === String(b == null ? '' : b);
+// Arma (o actualiza) la propuesta a partir de las acciones de la IA
+function procesosPropuestaArmar(nombre, h, parsed) {
+  const model = procesosStep2State.hojaModels[nombre], fij = procesosFijados(h), previa = h.propuesta || { items: [] };
+  const acciones = parsed.acciones || [], r = procesosPropuestaCalcular(nombre, previa.items.filter(i => i.incluir).map(procesosPropuestaAccion).filter(Boolean).concat(acciones));
+  const items = previa.items.slice();
+  acciones.forEach(a => {
+    const ref = procesosRefDeAccion(a), c = model.cells.find(x => x.ref === ref); if (!c) return;
+    const esF = a.tipo === 'formula', v = r.despues[ref];
+    const it = { ref, label: c.label, unidad: c.unidad || '', rango: [c.rango, c.rango_limite ? 'límite ' + c.rango_limite : ''].filter(Boolean).join(' · '), actual: procesosStep2ValorGuardable(r.antes[ref]), valor: procesosStep2ValorGuardable(v), formula: esF ? (String(a.formula || '').trim().replace(/^(?!=)/, '=')) : '', motivo: String(a.motivo || '').slice(0, 500), incluir: true, fijar: fij.has(ref), estabaFijado: fij.has(ref), editado: false };
+    if (!esF && it.valor == null) return;   // la acción no se pudo calcular (queda informada en "fallidas")
+    const k = items.findIndex(x => x.ref === ref); if (k >= 0) { it.actual = items[k].actual; items[k] = it; } else items.push(it);
+  });
+  let estructura = parsed.estructura; if (typeof estructura === 'string') { try { estructura = JSON.parse(estructura); } catch (e) { estructura = []; } }
+  estructura = Array.isArray(estructura) && estructura.length ? estructura : (previa.estructura || []);
+  return { items, estructura, incluirEstructura: true, reply: parsed.reply || previa.reply || '', fallidas: r.fallidas, modoUsuario: previa.modoUsuario, fecha: new Date().toISOString() };
+}
+// La acción con la que se aplica un ítem aprobado: se aplica exactamente el valor que se vio (y editó) en pantalla
+function procesosPropuestaAccion(i) {
+  if (i.formula && !i.editado) return { tipo: 'formula', celda: i.ref, formula: i.formula, motivo: i.motivo };
+  if (i.valor == null || i.valor === '') return null;
+  if (!i.editado && procesosIgualV(i.actual, i.valor) && !(i.fijar && !i.estabaFijado)) return null;   // se mantiene: no hace falta tocar la celda
+  return { tipo: 'set', celda: i.ref, valor: Number(i.valor), motivo: i.editado ? 'adoptado por el diseñador' : i.motivo, delDisenador: !!i.editado };
+}
+async function procesosPropuestaCambiar(nombre, mutar) {
+  await procesosStep2GuardarSinDesconfirmar(nombre, h => { if (!h.propuesta) return; const pr = Object.assign({}, h.propuesta, { items: h.propuesta.items.map(i => Object.assign({}, i)) }); mutar(pr, h); h.propuesta = pr; });
+  procesosStep2RenderHojaPanel();
+}
+function procesosPropuestaSet(nombre, ref, texto) {
+  const t = String(texto).trim().replace(/\s/g, ''), n = Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t);
+  if (t === '' || !isFinite(n)) { alert('Escribí un número (para decimales podés usar coma o punto).'); procesosStep2RenderHojaPanel(); return; }
+  procesosPropuestaCambiar(nombre, pr => { const i = pr.items.find(x => x.ref === ref); if (i) Object.assign(i, { valor: n, formula: '', editado: true, incluir: true, fijar: true }); });   // lo que corrige el diseñador queda fijado
+}
+function procesosPropuestaMarca(nombre, ref, campo, v) { procesosPropuestaCambiar(nombre, pr => { const i = pr.items.find(x => x.ref === ref); if (i) i[campo] = !!v; }); }
+function procesosPropuestaEstructura(nombre, v) { procesosPropuestaCambiar(nombre, pr => { pr.incluirEstructura = !!v; }); }
+// "Otros datos de entrada": sumar uno a la propuesta para revisarlo o cambiarlo
+function procesosPropuestaSumar(nombre, ref) {
+  const model = procesosStep2State.hojaModels[nombre], c = model.cells.find(x => x.ref === ref); if (!c) return;
+  const v = procesosStep2ValorGuardable(procesosStep2GetHF(nombre).getCellValue({ sheet: 0, row: c.row, col: c.col }));
+  procesosPropuestaCambiar(nombre, (pr, h) => { if (!pr.items.some(i => i.ref === ref)) pr.items.push({ ref, label: c.label, unidad: c.unidad || '', rango: c.rango || '', actual: v, valor: v, formula: '', motivo: 'sumado por el diseñador para revisarlo', incluir: true, fijar: procesosFijados(h).has(ref), estabaFijado: procesosFijados(h).has(ref), editado: false }); });
+}
+function procesosPropuestaPorQue(nombre, ref) {
+  const h = ((procesosCurrentProyecto.diseno_data || {}).hojas || {})[nombre] || {}, i = h.propuesta && h.propuesta.items.find(x => x.ref === ref); if (!i) return;
+  procesosStep2ChatSend(nombre, `¿Por qué proponés ${i.formula || i.valor} en ${i.ref} (${i.label})? Explicámelo y decime qué alternativas hay y qué efecto tiene cada una. No cambies nada.`, true);
+}
+async function procesosPropuestaDescartar(nombre) {
+  if (!confirm('¿Descartar la propuesta? No se cambió ningún valor de la hoja.')) return;
+  await procesosStep2GuardarSinDesconfirmar(nombre, h => { delete h.propuesta; h.autoCompletado = false; h.chat = (h.chat || []).concat([{ role: 'assistant', content: 'Propuesta descartada: no se cambió nada.' }]); });
+  procesosStep2RenderHojaPanel();
+}
+async function procesosPropuestaAplicar(nombre) {
+  const p = procesosCurrentProyecto, h = ((p.diseno_data || {}).hojas || {})[nombre] || {}, pr = h.propuesta; if (!pr || _procesosStep2ChatEnviando[nombre]) return;
+  procesosStep2GetHF(nombre);
+  const acciones = pr.items.filter(i => i.incluir).map(procesosPropuestaAccion).filter(Boolean);
+  const estructura = pr.incluirEstructura ? (pr.estructura || []) : [];
+  // los candados se definen según lo que quedó marcado en la propuesta
+  const antes = { fijados: (h.fijados || []).slice(), fijadosForzo: (h.fijadosForzo || []).slice() };
+  const nIncl = pr.items.filter(i => i.incluir).length;
+  const ok = await procesosStep2ChatSend(nombre, `✔ Aplicar la propuesta revisada (${nIncl} valor${nIncl === 1 ? '' : 'es'}).`, pr.modoUsuario, { parsed: { reply: 'Apliqué la propuesta que revisaste.', acciones, estructura }, candados: pr.items.filter(i => i.incluir).map(i => ({ ref: i.ref, fijar: !!i.fijar })), antes });
+  if (ok && procesosCurrentProyecto === p) {
+    const sig = procesosStep2SiguientePendiente(nombre);
+    if (sig) showMsg('procesos-step2-chat-status', 'success', `✓ Aplicado. Revisá la hoja y guardala; después seguí con "${sig}".`);
+  }
+}
+const procesosStep2Pendientes = () => { const dd = (procesosCurrentProyecto && procesosCurrentProyecto.diseno_data) || {}; return (dd.orden || []).filter(n => dd.hojas && dd.hojas[n] && dd.hojas[n].seleccionada && !dd.hojas[n].confirmada); };
+const procesosStep2SiguientePendiente = actual => { const l = procesosStep2Pendientes(), dd = procesosCurrentProyecto.diseno_data; return l.find(n => n !== actual && !dd.hojas[n].autoCompletado && !dd.hojas[n].propuesta) || null; };
+
+function procesosPropuestaCardHtml(nombre, h, model) {
+  const pr = h.propuesta; if (!pr) return '';
+  const safe = nombre.replace(/'/g, "\\'"), fmt = v => (typeof v === 'number' ? String(procesosFormatearNumero(v)) : (v == null || v === '' ? '(vacío)' : String(v)));
+  let prueba = null; try { prueba = procesosPropuestaCalcular(nombre, pr.items.filter(i => i.incluir).map(procesosPropuestaAccion).filter(Boolean)); } catch (e) { console.warn('Vista previa de la propuesta:', e.message); }
+  const cambian = pr.items.filter(i => i.editado || i.formula || !procesosIgualV(i.actual, i.valor)), igual = pr.items.filter(i => !cambian.includes(i));
+  const fila = i => {
+    const mal = prueba && prueba.problemas.find(x => x.ref === i.ref);
+    return `<div style="border-top:1px solid var(--border);padding:7px 0;${i.incluir ? '' : 'opacity:.5'}">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input type="checkbox" style="width:auto" ${i.incluir ? 'checked' : ''} title="Incluir en lo que se aplica" onchange="procesosPropuestaMarca('${safe}','${i.ref}','incluir',this.checked)" />
+        <div style="flex:3;min-width:190px;font-size:13px"><b>${esc(i.label)}</b> <span style="font-family:monospace;font-size:10.5px;color:var(--text3)">${esc(i.ref)}</span></div>
+        <span class="hint" style="margin:0;min-width:74px;text-align:right" title="Valor actual">${esc(fmt(i.actual))} →</span>
+        ${i.formula && !i.editado ? `<code style="font-size:12px" title="Fórmula propuesta; da ${esc(fmt(i.valor))}">${esc(i.formula)} = ${esc(fmt(i.valor))}</code>` : `<input value="${esc(i.valor == null ? '' : String(i.valor))}" style="width:110px;text-align:right;font-weight:700;${i.editado ? 'border-color:var(--blue)' : ''}" onchange="procesosPropuestaSet('${safe}','${i.ref}',this.value)" />`}
+        <span class="hint" style="margin:0;min-width:56px">${esc(i.unidad)}</span>
+        <label style="margin:0;display:flex;gap:3px;align-items:center;font-size:12px;cursor:pointer" title="Fijar: la IA no lo vuelve a cambiar"><input type="checkbox" style="width:auto" ${i.fijar ? 'checked' : ''} onchange="procesosPropuestaMarca('${safe}','${i.ref}','fijar',this.checked)" />🔒</label>
+        <button class="btn btn-secondary btn-sm" style="width:auto;padding:2px 8px" title="Preguntarle a la IA por qué" onclick="procesosPropuestaPorQue('${safe}','${i.ref}')">¿Por qué?</button>
+      </div>
+      <div class="hint" style="margin:2px 0 0 26px;font-size:11.5px">${esc(i.editado ? 'Adoptado por vos.' : i.motivo)}${i.rango ? ' · Rango: ' + esc(i.rango) : ''}${i.estabaFijado && !procesosIgualV(i.actual, i.valor) ? ' · <b style="color:#b8860b">⚠ estaba fijado y esto lo cambia</b>' : ''}${mal ? ` · <b style="color:var(--red)">queda fuera de rango${i.fijar || i.editado ? ' (decisión tuya)' : ''}</b>` : ''}</div></div>`;
+  };
+  const mapeadas = new Set(((((procesosCurrentProyecto.diseno_data || {}).mapeos || {})[nombre]) || []).map(m => m.celda));
+  const otros = model.cells.filter(c => !c.isFormula && !mapeadas.has(c.ref) && !(h.filasOcultas || []).includes(c.ref) && !pr.items.some(i => i.ref === c.ref));
+  const hfN = procesosStep2GetHF(nombre);
+  const resultados = !prueba ? [] : model.cells.filter(c => c.isFormula && (c.rango || c.rango_limite || !procesosIgualV(prueba.antes[c.ref], prueba.despues[c.ref])) && typeof prueba.despues[c.ref] === 'number');
+  const conRango = resultados.filter(c => c.rango || c.rango_limite), cambiaron = resultados.filter(c => !conRango.includes(c));
+  const resHtml = c => { const mal = prueba.problemas.find(x => x.ref === c.ref); return `<div style="font-size:12px;${mal ? 'color:var(--red);font-weight:600' : ''}">${mal ? '✕' : (c.rango || c.rango_limite) ? '✓' : '•'} ${esc(c.label)}: ${esc(fmt(prueba.despues[c.ref]))} ${esc(c.unidad || '')}${(c.rango || c.rango_limite) ? ` <span style="font-weight:400;color:var(--text3)">(${esc([c.rango, c.rango_limite ? 'límite ' + c.rango_limite : ''].filter(Boolean).join(' · '))})</span>` : ''}</div>`; };
+  const errores = prueba ? prueba.problemas.filter(x => !resultados.some(c => c.ref === x.ref) && !pr.items.some(i => i.ref === x.ref)) : [];
+  return `<div id="ps2-propuesta" style="border:2px solid var(--blue);border-radius:var(--radius);padding:12px 14px;margin-bottom:12px">
+    <div style="font-weight:700">📝 Propuesta para revisar — todavía no se cambió nada</div>
+    ${pr.reply ? `<div style="font-size:13px;white-space:pre-wrap;margin-top:4px">${esc(pr.reply)}</div>` : ''}
+    <div class="card-label" style="margin:10px 0 2px">Valores que propone cambiar o definir (${cambian.length})</div>
+    ${cambian.length ? cambian.map(fila).join('') : '<p class="hint">No propone cambiar ningún valor.</p>'}
+    ${igual.length ? `<details style="margin-top:6px"><summary style="cursor:pointer;font-size:13px">Valores que propone mantener (${igual.length})</summary>${igual.map(fila).join('')}</details>` : ''}
+    ${otros.length ? `<details style="margin-top:6px"><summary style="cursor:pointer;font-size:13px">Otros datos de entrada que no toca (${otros.length})</summary>${otros.map(c => `<div style="display:flex;gap:8px;align-items:center;padding:3px 0;font-size:12.5px"><span style="flex:1;min-width:0">${esc(c.label)}</span><span>${esc(fmt(procesosStep2ValorTexto(hfN.getCellValue({ sheet: 0, row: c.row, col: c.col }))))} ${esc(c.unidad || '')}</span><button class="btn btn-secondary btn-sm" style="width:auto;padding:2px 8px" onclick="procesosPropuestaSumar('${safe}','${c.ref}')">✎ Revisar</button></div>`).join('')}</details>` : ''}
+    ${(pr.estructura || []).length ? `<div style="margin-top:8px;font-size:12.5px"><label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" style="width:auto" ${pr.incluirEstructura ? 'checked' : ''} onchange="procesosPropuestaEstructura('${safe}',this.checked)" /> <b>También propone cambiar filas de la hoja:</b></label>${pr.estructura.map(o => `<div style="padding-left:26px">• ${esc(String(o.op || '').replace('_', ' '))}: ${esc(o.etiqueta || o.clave || '')}${o.formula ? ' = ' + esc(o.formula) : o.valor != null ? ' = ' + esc(String(o.valor)) : ''}</div>`).join('')}<div class="hint" style="margin:2px 0 0 26px">La vista previa no incluye estas filas: se calculan al aplicar.</div></div>` : ''}
+    <div style="margin-top:10px;padding:8px 10px;background:var(--surface2);border-radius:8px"><div style="font-weight:600;font-size:12.5px;margin-bottom:3px">Cómo quedarían los resultados</div>
+      ${conRango.map(resHtml).join('') || '<div class="hint" style="margin:0">Esta hoja no tiene resultados con rango de referencia.</div>'}
+      ${errores.map(x => `<div style="font-size:12px;color:var(--red)">✕ ${esc(x.label)}: ${esc(String(x.valorTxt))}</div>`).join('')}
+      ${cambiaron.length ? `<details><summary style="cursor:pointer;font-size:12px">Otros resultados que cambian (${cambiaron.length})</summary>${cambiaron.map(resHtml).join('')}</details>` : ''}
+      ${(pr.fallidas || []).length ? `<div style="font-size:12px;color:var(--red);margin-top:4px">Quedó afuera: ${pr.fallidas.map(esc).join('; ')}</div>` : ''}</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn btn-green" style="width:auto" onclick="procesosPropuestaAplicar('${safe}')">✔ Aplicar y calcular</button><button class="btn btn-secondary" style="width:auto" onclick="procesosPropuestaDescartar('${safe}')">Descartar</button><span class="hint" style="margin:0;align-self:center">Podés corregir un valor acá (queda 🔒), o pedir cambios y preguntar por el chat de abajo.</span></div>
+  </div>`;
+}
+// Guarda la respuesta de la IA como propuesta (o solo como respuesta si no propone cambios)
+async function procesosPropuestaRecibir(nombre, p, hPrev, parsed, info) {
+  const hayCambios = (parsed.acciones || []).length || (parsed.estructura && parsed.estructura.length);
+  const dd = Object.assign({}, p.diseno_data); dd.hojas = Object.assign({}, dd.hojas);
+  const h = Object.assign({}, dd.hojas[nombre], hPrev);
+  let texto = parsed.reply || '(sin respuesta)';
+  // En un pedido de MAIA ("Proponer valores") lo fijado no se toca: si la IA igual intenta cambiarlo, ese cambio ni siquiera entra en la propuesta
+  const intentos = [];
+  if (info.esAuto && (parsed.acciones || []).length) {
+    const model = procesosStep2State.hojaModels[nombre], hf = procesosStep2GetHF(nombre), fij = procesosFijados(h);
+    parsed = Object.assign({}, parsed, { acciones: parsed.acciones.filter(a => {
+      const ref = procesosRefDeAccion(a), c = model.cells.find(x => x.ref === ref); if (!c || !fij.has(ref)) return true;
+      if (a.tipo === 'set' && procesosIgualV(hf.getCellValue({ sheet: 0, row: c.row, col: c.col }), Number(a.valor))) return true;   // propone mantenerlo
+      intentos.push(`${c.label} (${ref}) está fijado por vos (🔒): no se propone cambiarlo`); return false;
+    }) });
+  }
+  if (hayCambios) { h.propuesta = procesosPropuestaArmar(nombre, h, parsed); h.propuesta.fallidas = (h.propuesta.fallidas || []).concat(intentos); h.propuesta.modoUsuario = !info.esAuto; texto += '\n\n📝 Dejé la propuesta arriba para que la revises. Todavía no cambié nada.'; }
+  else if (info.esAuto && !h.propuesta) { h.autoCompletado = false; texto += '\n\n(La IA no devolvió valores para proponer: no se cambió nada.)'; }
+  h.chat = (hPrev.chat || []).concat([{ role: 'assistant', content: texto }]);
+  dd.hojas[nombre] = h;
+  await procesosSaveProyecto({ diseno_data: dd }, p);
+}
+const PROCESOS_A1_PEDIDO = 'PROPONÉ LOS VALORES ADOPTADOS DE ESTA UNIDAD para que el diseñador los revise antes de calcular. Incluí en "acciones" TODOS los datos de entrada que son una decisión de diseño de esta unidad, aunque ya tengan un valor (en ese caso mandá el mismo valor y explicá por qué lo mantenés), y completá los que falten. No incluyas datos que vienen conectados de otra unidad o del Paso 1 salvo que estén mal. Usá "probar_valores" para que los resultados cumplan lo máximo posible y recién después llamá a "aplicar_cambios" con la propuesta final.';
+
+// ── Vista "valores adoptados" de una unidad ──
+const procesosVista = p => procesosStep2State.vista || (procesosModoConsulta(p) ? 'adoptados' : 'completa');
+function procesosSetVista(v) { procesosStep2State.vista = v; procesosStep2RenderHojaPanel(); }
+function procesosVistaBarraHtml(p) {
+  const v = procesosVista(p), b = (k, t) => `<button class="btn btn-sm ${v === k ? 'btn-primary' : 'btn-secondary'}" style="width:auto" onclick="procesosSetVista('${k}')">${t}</button>`;
+  return `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 6px">${b('adoptados', 'Valores adoptados')}${b('completa', 'Hoja completa')}</div>`;
+}
+const procesosEsAdoptada = (c, h) => !c.isFormula || !!c.extra || (h.fijados || []).includes(c.ref) || (h.celdasForzadas || []).includes(c.ref) || !!(h.formulas || {})[c.ref];
+function procesosVerificacionesHtml(nombre, model, hf) {
+  const lista = model.cells.filter(c => c.isFormula && (c.rango || c.rango_limite)); if (!lista.length) return '';
+  const probs = procesosStep2DetectarProblemas(nombre), otros = probs.filter(x => !lista.some(c => c.ref === x.ref));
+  return `<div style="margin-top:8px;padding:8px 10px;background:var(--surface2);border-radius:8px"><div style="font-weight:600;font-size:12.5px;margin-bottom:3px">Resultados a revisar</div>${lista.map(c => { const mal = probs.find(x => x.ref === c.ref), v = procesosStep2ValorTexto(hf.getCellValue({ sheet: 0, row: c.row, col: c.col })); return `<div style="font-size:12px;${mal ? 'color:var(--red);font-weight:600' : ''}">${mal ? '✕' : '✓'} ${esc(c.label)}: ${esc(String(procesosFormatearNumero(v)))} ${esc(c.unidad || '')} <span style="font-weight:400;color:var(--text3)">(${esc([c.rango, c.rango_limite ? 'límite ' + c.rango_limite : ''].filter(Boolean).join(' · '))})</span></div>`; }).join('')}${otros.filter(x => x.tipo === 'error').map(x => `<div style="font-size:12px;color:var(--red)">✕ ${esc(x.label)}: ${esc(String(x.valorTxt))}</div>`).join('')}</div>`;
 }
 
 // ── Eficiencias de remoción y balance de parámetros ─────────────────────
@@ -13533,7 +13883,7 @@ async function procesosStep2BorrarValores(nombreUnica) {
   const txt = nombreUnica ? `la unidad "${nombreUnica}"` : `las ${nombres.length} unidades del tren`;
   if (!confirm(`Se van a borrar los valores definidos de ${txt}: los datos cargados o adoptados, su motivo y el estado "definida". Quedan las conexiones entre unidades, las fórmulas y filas propias y el chat. No se puede deshacer. ¿Seguir?`)) return;
   const nd = Object.assign({}, dd); nd.hojas = Object.assign({}, dd.hojas);
-  nombres.forEach(n => { const h = Object.assign({}, nd.hojas[n]); h.valores = {}; h.motivos = {}; h.celdasForzadas = []; h.confirmada = false; h.autoCompletado = false; delete h.confirmada_at; delete h.valoresConEtiqueta; delete h.plantaCompacta; nd.hojas[n] = h; });
+  nombres.forEach(n => { const h = Object.assign({}, nd.hojas[n]); h.valores = {}; h.motivos = {}; h.celdasForzadas = []; h.fijados = []; h.fijadosForzo = []; delete h.propuesta; h.confirmada = false; h.autoCompletado = false; delete h.confirmada_at; delete h.valoresConEtiqueta; delete h.plantaCompacta; nd.hojas[n] = h; });
   delete nd.cumplimiento; delete nd.ponderaciones;
   const st = procesosStep2State; st.hojaAbierta = null; st.balance = null; st.balanceTrenVisible = false; st.balanceAbierto = {};
   showMsg('procesos-step2-status', 'loading', 'Borrando los valores y volviendo a armar las planillas...');
@@ -13811,6 +14161,14 @@ async function procesosStep2DefinirTodas() {
   const dd = p.diseno_data || {};
   const orden = (dd.orden || []).filter(n => dd.hojas?.[n]?.seleccionada);
   if (!orden.length) { alert('Primero seleccioná al menos una unidad/etapa.'); return; }
+  if (procesosModoConsulta(p)) {   // consultando: de a una, porque cada unidad depende de lo que se apruebe en la anterior
+    const conPropuesta = orden.find(n => dd.hojas[n].propuesta), sig = conPropuesta || orden.find(n => !dd.hojas[n].confirmada && !dd.hojas[n].autoCompletado) || orden.find(n => !dd.hojas[n].confirmada);
+    if (!sig) { alert('Todas las unidades del tren ya están definidas y guardadas.'); return; }
+    procesosStep2AbrirHoja(sig);
+    if (!conPropuesta) await procesosStep2RevisarYCompletar(sig, false);
+    const el = document.getElementById(procesosStep2PanelId(sig)); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
   const statusId = 'procesos-step2-status';
   for (let i = 0; i < orden.length; i++) {
     const nombre = orden[i];
@@ -13859,6 +14217,15 @@ async function procesosStep2RevisarYCompletar(nombre, esAuto) {
   const model = procesosStep2State.hojaModels[nombre];
   const hf = procesosStep2GetHF(nombre);
   if (!model || !hf) return;
+  const consulta = procesosModoConsulta(p);
+  if (consulta) {
+    const hp = ((p.diseno_data || {}).hojas || {})[nombre] || {};
+    if (hp.propuesta) { if (!esAuto) { procesosStep2RenderHojaPanel(); const card = document.getElementById('ps2-propuesta'); if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' }); } return; }
+    if (!procesosCriterios(p).confirmados && !procesosStep2State.avisoCriterios) {
+      if (!confirm('Todavía no confirmaste los criterios generales del proyecto (arriba de la lista de unidades). Conviene hacerlo primero, para que la IA los respete en todas las unidades.\n\n¿Proponer los valores de esta unidad igual?')) return;
+      procesosStep2State.avisoCriterios = true;
+    }
+  }
   // Las conexiones de esta unidad (qué celdas se alimentan solas) se arman acá,
   // al definir sus valores, si todavía no existen o el tren cambió desde
   // entonces — antes de calcular qué datos faltan.
@@ -13868,9 +14235,10 @@ async function procesosStep2RevisarYCompletar(nombre, esAuto) {
   }
   const mapeosHoja = (p.diseno_data?.mapeos?.[nombre]) || [];
   const celdasConMapeo = new Set(mapeosHoja.map(m => m.celda));
-  const faltantes = model.cells.filter(c => !celdasConMapeo.has(c.ref)).filter(c => procesosStep2CeldaFalta(hf, c));
+  const fijadosU = procesosFijados(((p.diseno_data || {}).hojas || {})[nombre]);
+  const faltantes = model.cells.filter(c => !celdasConMapeo.has(c.ref) && !fijadosU.has(c.ref)).filter(c => procesosStep2CeldaFalta(hf, c));
   const problemasIniciales = procesosStep2DetectarProblemas(nombre);
-  if (!faltantes.length && !problemasIniciales.length) { if (!esAuto) alert('No se encontraron datos vacíos, en 0, con error ni resultados fuera de rango para revisar.'); return; }
+  if (!consulta && !faltantes.length && !problemasIniciales.length) { if (!esAuto) alert('No se encontraron datos vacíos, en 0, con error ni resultados fuera de rango para revisar.'); return; }
 
   const dd = Object.assign({}, p.diseno_data);
   dd.hojas = Object.assign({}, dd.hojas);
@@ -13885,7 +14253,8 @@ async function procesosStep2RevisarYCompletar(nombre, esAuto) {
   if (problemasIniciales.length) partes.push('RESULTADOS CON ERROR O FUERA DE RANGO (con los valores actuales):\n' + problemasIniciales.map(x => `- ${x.ref} ${x.label}: ${x.tipo === 'error' ? 'da ' + x.valorTxt : x.valorTxt + (x.unidad ? ' ' + x.unidad : '') + ', fuera de su ' + (x.tipo === 'limite' ? 'rango límite' : 'rango normal') + ' (' + x.rango + ')'}`).join('\n'));
   if (reqNo.length) partes.push('REQUERIMIENTOS DEL PLIEGO QUE NO SE CUMPLEN:\n' + reqNo.map(({ it, r }) => `- ${it.requerimiento}: ${r.c.ref} ${r.c.label} = ${procesosFormatearNumero(r.v)}${r.c.unidad ? ' ' + r.c.unidad : ''}, pedido ${procesosStep2ReqRangoTxt(it)}`).join('\n'));
   const pcTxt = procesosPCFijasTxt(nombre, hojaAhora, model, hf);
-  const msg = 'Definí los valores de esta unidad EN UNA SOLA PASADA: adoptá los datos de entrada necesarios y dejá los resultados cumpliendo lo máximo posible (rangos límite, requerimientos del pliego y rangos normales), usando "probar_valores" hasta lograrlo. IMPORTANTE: si el primer valor que adoptás para un dato de dimensionamiento (por ejemplo el volumen de un reactor, una superficie, una cantidad de unidades) hace que otros parámetros calculados queden fuera de su rango o límite, NO lo dejes así: adoptá un valor mayor o menor (aunque sea bastante distinto del que calculaste al principio) hasta que el conjunto cumpla' + (pcTxt ? ' — SALVO las dimensiones fijas de la planta compacta, que no se tocan (ver más abajo)' : '') + '.\n\n' + (pcTxt ? pcTxt + '\n\n' : '') + partes.join('\n\n') + '\n\nContame brevemente qué adoptaste y por qué, y qué (si algo) no se pudo cumplir.';
+  const msgDirecto = 'Definí los valores de esta unidad EN UNA SOLA PASADA: adoptá los datos de entrada necesarios y dejá los resultados cumpliendo lo máximo posible (rangos límite, requerimientos del pliego y rangos normales), usando "probar_valores" hasta lograrlo. IMPORTANTE: si el primer valor que adoptás para un dato de dimensionamiento (por ejemplo el volumen de un reactor, una superficie, una cantidad de unidades) hace que otros parámetros calculados queden fuera de su rango o límite, NO lo dejes así: adoptá un valor mayor o menor (aunque sea bastante distinto del que calculaste al principio) hasta que el conjunto cumpla' + (pcTxt ? ' — SALVO las dimensiones fijas de la planta compacta, que no se tocan (ver más abajo)' : '') + '.\n\n' + (pcTxt ? pcTxt + '\n\n' : '') + partes.join('\n\n') + '\n\nContame brevemente qué adoptaste y por qué, y qué (si algo) no se pudo cumplir.';
+  const msg = consulta ? PROCESOS_A1_PEDIDO + (partes.length ? '\n\n' + partes.join('\n\n') : '') + (pcTxt ? '\n\n' + pcTxt : '') : msgDirecto;
   await procesosStep2ChatSend(nombre, msg);
 }
 
@@ -14149,6 +14518,8 @@ function procesosStep2RenderHojaPanel() {
     if (enPlantaCompacta) infoLineas.push(`🏭 ${esc(h.plantaCompacta.modelo)}`);
     { const usa = typeof formulaRaw === 'string' && formulaRaw[0] === '=' ? procesosStep2UnidadesReferidas(nombre, { hojas: Object.assign({}, (p.diseno_data || {}).hojas, { [nombre]: { formulas: { x: formulaRaw } } }) }) : []; if (usa.length) infoLineas.push(`🔗 usa valores de: ${usa.map(esc).join(', ')}`); }
     if (rangoTxt) infoLineas.push(esc(rangoTxt));
+    const fijada = (h.fijados || []).includes(c.ref);
+    if (fijada) infoLineas.push('<b style="color:#8a6d00">🔒 Fijado por el diseñador</b>');
     if (c.notaLibre) infoLineas.push('💬 ' + esc(c.notaLibre));
     (h.chequeoReq && h.chequeoReq.items || []).filter(it => it.celda === c.ref).forEach(it => {
       const r = procesosStep2EvaluarReq(hf, model, it);
@@ -14168,7 +14539,8 @@ function procesosStep2RenderHojaPanel() {
     const formulaHtml = h.libre
       ? `<span class="ps2-formula" title="${esc(formulaRaw)}">${formulaTxt?'ƒ '+esc(formulaTxt):''}</span>`
       : `<span class="ps2-formula" style="padding:3px 0"><input class="ps2-fin${propia ? ' propia' : ''}" value="${esc(formulaRaw)}" placeholder="ƒ  =fórmula" onchange="procesosStep2SetFormula('${safe}','${c.ref}',this.value)" title="Fórmula de esta fila: se puede editar o escribir una nueva, como en Excel (ej. =C5*C7). Vale solo para este proyecto. Vaciarla vuelve a la original." /></span>`;
-    const acc = `<span class="ps2-acc">${oculta
+    const candado = (!c.isFormula || mapeo || forzada || fijada) ? `<button class="ps2-ab" style="${fijada ? 'background:#fff3cd' : 'opacity:.55'}" onclick="procesosStep2Fijar('${safe}','${c.ref}',${!fijada})" title="${fijada ? 'Fijado: la IA no lo cambia. Tocá para liberarlo.' : 'Fijar este valor para que la IA no lo cambie'}">${fijada ? '🔒' : '🔓'}</button>` : '';
+    const acc = `<span class="ps2-acc">${candado}${oculta
       ? `<button class="ps2-ab" onclick="procesosStep2FilaOcultar('${safe}','${c.ref}',false)" title="Volver a mostrar esta fila">👁‍🗨 Mostrar</button>`
       : `<button class="ps2-ab" onclick="procesosStep2FilaAgregar('${safe}','${c.ref}')" title="Agregar una fila propia debajo de esta">＋</button>${h.libre ? '' : `<button class="ps2-ab" onclick="procesosStep2PickerAbrir('${safe}','${c.ref}')" title="Usar un valor de otra unidad del tren en la fórmula de esta fila">🔗</button>`}<button class="ps2-ab" onclick="procesosStep2FilaOcultar('${safe}','${c.ref}',true)" title="Ocultar esta fila (sigue calculándose, solo no se muestra ni pasa a los pasos siguientes)">👁</button>`}${c.extra ? `<button class="ps2-ab" onclick="procesosStep2FilaEliminar('${safe}','${c.id}')" title="Eliminar esta fila propia">🗑</button>` : ''}${c.formulaEditada ? `<button class="ps2-ab" onclick="procesosStep2RestaurarFormula('${safe}','${c.ref}')" title="Volver a la fórmula original del Excel">↺</button>` : ''}</span>`;
     return `
@@ -14191,7 +14563,8 @@ function procesosStep2RenderHojaPanel() {
   const ponerFila = c => { if (ordenFilas.includes(c)) return; ordenFilas.push(c); (extrasPorAncla[c.ref] || []).slice().sort((a, b) => b.slot - a.slot).forEach(ponerFila); };
   model.cells.filter(c => !c.extra).forEach(ponerFila);
   model.cells.filter(c => c.extra && !ordenFilas.includes(c)).sort((a, b) => a.slot - b.slot).forEach(ponerFila);
-  const filasVisibles = ordenFilas.filter(c => verOcultas || !ocultasH.includes(c.ref));
+  const vista = procesosVista(p);
+  const filasVisibles = ordenFilas.filter(c => (verOcultas || !ocultasH.includes(c.ref)) && (vista !== 'adoptados' || procesosEsAdoptada(c, h) || !!mapaPorCelda[c.ref]));
   const nOcultasVisibles = ordenFilas.filter(c => ocultasH.includes(c.ref)).length;
 
   const dd0 = p.diseno_data || {};
@@ -14207,6 +14580,7 @@ function procesosStep2RenderHojaPanel() {
         <div class="card-label">${esc(nombre)}</div>
         <button class="btn btn-secondary btn-sm" onclick="procesosStep2CerrarHoja()">✕ Cerrar</button>
       </div>
+      ${procesosPropuestaCardHtml(nombre, h, model)}
       ${procesosStep2HojaDesactualizada(nombre) ? `
       <div class="card" style="margin-bottom:10px;border-color:var(--red)">
         <p class="hint" style="color:var(--red)">⚠ Una hoja de la que toma datos se guardó de nuevo después que esta — puede estar desactualizada.</p>
@@ -14234,9 +14608,11 @@ function procesosStep2RenderHojaPanel() {
       ` : ''}
       ${h.libre ? procesosLibreCabeceraHtml(nombre, h) : ''}
       ${bannerDefinir}
-      <label>Datos de la hoja${h.libre ? '' : ' (en el orden del Excel)'}</label>
+      ${procesosVistaBarraHtml(p)}
+      <label>${vista === 'adoptados' ? 'Valores de entrada de la unidad' : 'Datos de la hoja' + (h.libre ? '' : ' (en el orden del Excel)')}</label>
       ${nOcultasVisibles ? `<p class="hint" style="margin:0 0 6px">${nOcultasVisibles} fila${nOcultasVisibles === 1 ? '' : 's'} oculta${nOcultasVisibles === 1 ? '' : 's'}. <a href="#" onclick="procesosStep2ToggleVerOcultas('${safe}');return false">${verOcultas ? 'Dejar de mostrar' : 'Mostrar'}</a></p>` : ''}
       ${filasVisibles.length ? `<div class="ps2-grid">${filasVisibles.map(rowHtml).join('')}</div>` : '<p class="hint">No se detectaron celdas en esta hoja.</p>'}
+      ${vista === 'adoptados' ? procesosVerificacionesHtml(nombre, model, hf) : ''}
       <div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn btn-secondary btn-sm" onclick="procesosStep2FilaAgregar('${safe}','')">＋ Agregar fila</button><span class="hint" style="margin:0">Podés editar cualquier fórmula (columna ƒ) o escribir una nueva en cualquier fila, como en Excel: referencias tipo <b>=C5*C7</b> o <b>='Otra hoja'!C4</b> y funciones en inglés (SUM, IF, ROUND, MAX…). También ocultar filas (👁) o agregar las tuyas (＋). Vale solo para este proyecto; el Excel no se toca.</span></div>
       ${procesosStep2ReqPanelHtml(nombre, model, hf, h, safe, p)}
       <div id="procesos-step2-pc-selector"></div>
@@ -14244,7 +14620,7 @@ function procesosStep2RenderHojaPanel() {
       ${procesosStep2ConexionesDesactualizadas(p, nombre) ? `<div class="card" style="margin-bottom:8px;border-color:var(--red)"><p class="hint" style="color:var(--red)">⚠ El tren cambió y esta unidad ahora recibe su entrada de otro lado que cuando se armaron sus conexiones — actualizalas para que se alimente de la fuente correcta.</p></div>` : ''}
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:4px">
       <button class="btn btn-secondary btn-sm" onclick="procesosStep2ActualizarConexiones('${safe}')" style="width:auto" title="Vuelve a armar qué datos de esta unidad se alimentan solos de la etapa anterior o del Paso 1, según cómo está armado el tren">🔗 Actualizar conexiones</button>
-      <button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosStep2RevisarYCompletar('${safe}', false)">↻ Revisar y completar automáticamente</button>
+      <button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosStep2RevisarYCompletar('${safe}', false)">${procesosModoConsulta(p) ? '✦ Proponer valores' : '↻ Revisar y completar automáticamente'}</button>
       <button class="btn btn-secondary btn-sm" onclick="procesosStep2BorrarValores('${safe}')" style="width:auto;color:var(--red)" title="Borra los valores definidos de esta unidad para volver a definirla desde cero">🗑 Borrar valores de esta unidad</button>
       <button class="btn btn-secondary btn-sm" onclick="procesosStep2ToggleBalanceUnidad('${safe}')" style="width:auto" title="Resumen de los parámetros que afecta esta unidad: cómo entran y cómo salen">📊 ${(procesosStep2State.balanceAbierto && procesosStep2State.balanceAbierto[nombre]) ? 'Ocultar' : 'Ver'} balance de parámetros</button>
       </div>
@@ -15107,9 +15483,10 @@ function procesosStep2GoalSeek(hf, varyCell, targetCell, targetValue, min, max) 
 // marcar las celdas que quedan fijadas a mano (una celda calculada, o alimentada desde otra hoja, que se pisa deja de recalcularse / de actualizarse desde su origen).
 let _procesosStep2Bloqueadas = null; // { refs:Set, modelo } mientras corre un pedido del sistema sobre una unidad de planta compacta: sus dimensiones son de fábrica y no se tocan
 function procesosStep2EjecutarAcciones(model, hf, acciones, cb) {
-  const res = { fallidas: [], tocadas: [] }, porRef = r => model.cells.find(c => c.ref === r), blq = _procesosStep2Bloqueadas;
-  const bloqueada = c => !!(blq && blq.refs.has(c.ref));
-  const avisoBloqueo = (tipo, c) => blq.enlazadas && blq.enlazadas.has(c.ref)
+  const res = { fallidas: [], tocadas: [] }, porRef = r => model.cells.find(c => c.ref === r), blq = _procesosStep2Bloqueadas, fij = _procesosStep2Fijados;
+  const bloqueada = c => !!(blq && blq.refs.has(c.ref)) || !!(fij && fij.has(c.ref));
+  const avisoBloqueo = (tipo, c) => !(blq && blq.refs.has(c.ref)) ? `"${tipo}" ${c.ref} ${c.label}: está FIJADO por el diseñador (🔒) y no se modifica — dejalo como está; si por ese valor algo no cumple, avisalo en tu respuesta y proponé alternativas (para cambiarlo, el diseñador tiene que sacarle el candado)`
+    : blq.enlazadas && blq.enlazadas.has(c.ref)
     ? `"${tipo}" ${c.ref} ${c.label}: es un valor que se toma de otra unidad del módulo de planta compacta (${blq.modelo}) y no se modifica — dejalo como está y, si con ese valor algo no se cumple, aclaralo en tu respuesta`
     : `"${tipo}" ${c.ref} ${c.label}: es una dimensión fija de fábrica de la planta compacta (${blq.modelo}) y no se modifica — dejala como está y, si con ese valor algo no se cumple, aclaralo en tu respuesta`;
   (Array.isArray(acciones) ? acciones : []).forEach(a => {
@@ -15284,7 +15661,8 @@ function procesosStep2OtrasUnidadesTxt(p, nombre, hermanas, soloHermanas, compac
 }
 
 const _procesosStep2ChatEnviando = {};
-async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario) {
+async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario, op) {
+  op = op || {};
   const input = document.getElementById('procesos-step2-chat-input');
   const msg = msgOverride != null ? msgOverride.trim() : (input?.value || '').trim();
   if (!msg) return;
@@ -15327,6 +15705,13 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario) {
       const extra = [c.rango ? 'rango normal: ' + c.rango : '', c.rango_limite ? 'rango límite: ' + c.rango_limite : '', c.notas ? 'notas: ' + c.notas : '', mo ? `motivo registrado (${mo.origen}, ${mo.fecha}): ${mo.motivo}` : ''].filter(Boolean).join(' | ');
       return `${c.ref} | ${c.label}${c.claveLibre ? ' [símbolo ' + c.claveLibre + ']' : ''}${c.unidad ? ' (' + c.unidad + ')' : ''} | ${c.isFormula ? 'fórmula: ' + contenido : 'dato editable'} | valor actual: ${procesosStep2ValorTexto(val)}${extra ? ' | ' + extra : ''}`;
     }).join('\n');
+    const hActual = ddPrev.hojas[nombre] || {};
+    const consulta = !op.parsed && procesosModoConsulta(p);   // "consultame antes": la respuesta queda como propuesta
+    const pcFijas = msgOverride != null ? procesosPCFijas(nombre, hActual) : null; // pedido del sistema sobre una unidad con modelo aplicado: sus dimensiones no se tocan (lo que el usuario escribe en el chat sí puede cambiarlas)
+    _procesosStep2Bloqueadas = pcFijas;
+    _procesosStep2Fijados = (!op.parsed && (esAuto || !consulta)) ? procesosFijados(hActual) : null;   // lo fijado no lo cambia la IA; en una charla en modo consulta puede proponerlo (se ve marcado y lo decide el diseñador)
+    let parsed = op.parsed || null;
+    if (!op.parsed) {   // (al aplicar una propuesta aprobada no se vuelve a consultar a la IA)
     const historialPrevio = (hPrev.chat || []).slice(0, -1).map(m => `${m.role === 'user' ? 'Usuario' : 'Asistente'}: ${m.content}`).join('\n');
     const criteriosBlocks = await procesosStep2GetCriteriosBlocks(`Proyecto: ${p.nombre}${p.cliente?' — Cliente: '+p.cliente:''}\nEtapa/unidad: ${nombre}\n${procesosResumenCampos(p)}\nMensaje del usuario: ${msg}`);
     const plantasCompactasBlocks = await procesosObtenerBibliografiaRelevante(['plantas_compactas'], `Proyecto: ${p.nombre}${p.cliente?' — Cliente: '+p.cliente:''}\nEtapa/unidad: ${nombre}\n${procesosResumenCampos(p)}\nMensaje del usuario: ${msg}`, true);
@@ -15338,7 +15723,6 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario) {
     // ya cargados — así puede repartir caudal entre paralelas o encadenar
     // la salida de una hacia la entrada de la siguiente en serie, en vez de
     // proponer cada una como si estuviera sola y aislada.
-    const hActual = ddPrev.hojas[nombre] || {};
     const corrientesHoja = hActual.corrientesAsignadas || [];
     // Material/geometría constructiva de ESTA unidad, ya definidos al armar
     // el tren (Paso 2 — revisión del tren propuesto) — acá es solo lectura,
@@ -15416,12 +15800,10 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario) {
     const motivosGuiaTxt = 'CÓMO RESPONDER Y REGISTRAR MOTIVOS:\n- Cada "set" o "buscar_objetivo" tiene que llevar su "motivo" (razón de diseño concreta, con números y celdas): queda guardado junto a la celda.\n- Si el usuario pregunta POR QUÉ una celda tiene cierto valor: (1) si la lista de arriba trae "motivo registrado" para esa celda, citalo; (2) si no lo trae, NO sabés por qué quedó así — rastreá la fórmula y las celdas de las que depende y explicá con las cuentas reales y los números de la lista, aclarando que es una deducción y no la razón original; (3) nunca inventes una justificación ni la presentes como si fuera la razón con la que se fijó el valor.\n- Antes de explicar o justificar un valor, verificá que sea coherente con las demás celdas (ej. un volumen adoptado muy distinto del calculado, un redondeo que no cierra). Si encontrás una inconsistencia o algo que no tiene explicación, decilo claramente y proponé corregirlo, en vez de defenderlo.\n- Si el valor sale de un dato del Paso 1 o de los requerimientos del cliente que trae una referencia a un archivo entre corchetes (ej. [Pliego.pdf — pág. 12]), copiá esa referencia TAL CUAL al final del "motivo": así el usuario puede abrir el archivo en esa página.\n- Si un valor se DEFINE A PARTIR DE OTRA CELDA (un volumen que es un % del de otra unidad, un múltiplo o cociente de otro dato, un valor que tiene que ser igual al de otra celda), NO calcules el número y lo fijes con "set": usá la acción "formula" con la ecuación (ej. =0.25*\'Reactor biológico LA\'!C5 o =0.25*C7), así se actualiza solo si esa otra celda cambia. Usá "set" solo para datos que se adoptan por sí mismos, sin depender de otra celda.\n- Si en tu "reply" decís que conviene VINCULAR o fijar una celda a otra celda o unidad (por ejemplo "conviene dejar el volumen vinculado al del reactor"), HACELO en esta misma respuesta con la acción "formula": no lo dejes como una sugerencia para después.\n- Si el usuario solo pregunta o pide una explicación, no cambies nada (acciones vacías).\n\n';
     const plantaCompactaTxt = await procesosPCPromptTxt(nombre, hActual);
     const prompt = procesosPromptFill(templateStep2Chat, { nombre, estadoActual, motivosGuiaTxt, plantaCompactaTxt, requerimientosTxt: procesosRequerimientosDisenoTxt(p, 'unidad'), reqTrenTxt: procesosRequerimientoTrenTxt(p), resumenCampos: procesosResumenCampos(p), materialGeometriaUnidadTxt, corrientesEtapaTxt, grupoTxt: grupoTxt + otrasUnidadesTxt, criteriosTxt, plantasCompactasTxt, archivosProyectoTxt, leccionesTxt, chatGeneralTxt, fichasTxt, historialTxt, msg, precisionTxt, libreTxt: hActual.libre ? PROCESOS_LIBRE_CHAT_TXT : PROCESOS_FILAS_PROPIAS_TXT });
-    const contenidoMsg = [...procesosConCache([...criteriosBlocks.map(x=>x.block), ...plantasCompactasBlocks.map(x=>x.block), ...archivosProyectoBlocks.map(x=>x.block)]), { type: 'text', text: prompt }];
+    const contenidoMsg = [...procesosConCache([...criteriosBlocks.map(x=>x.block), ...plantasCompactasBlocks.map(x=>x.block), ...archivosProyectoBlocks.map(x=>x.block)]), { type: 'text', text: prompt + procesosA1PromptExtra(nombre, hPrev, model, hf, consulta, esAuto) }];
     // Pedidos que arma el sistema (definir valores, corregir pliego): la IA puede PROBAR valores con el cálculo real (probar_valores) las veces que haga falta y recién
     // después aplicarlos (aplicar_cambios). Mensajes que escribe el usuario: una respuesta, con razonamiento; si queda sin aplicar lo que dijo que iba a cambiar, se lo pide.
     const usarLoop = msgOverride != null, MAX_PRUEBAS = 6;
-    const pcFijas = msgOverride != null ? procesosPCFijas(nombre, hActual) : null; // pedido del sistema sobre una unidad con modelo aplicado: sus dimensiones no se tocan (lo que el usuario escribe en el chat sí puede cambiarlas)
-    _procesosStep2Bloqueadas = pcFijas;
     const llamar = (modelo, messages, tools, extra) => procesosIAFetch('https://api.anthropic.com/v1/messages', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
       body: JSON.stringify(Object.assign({ model: modelo, tools, messages }, extra))
@@ -15456,7 +15838,7 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario) {
     }
     const textoLibre = ((data && data.content) || []).filter(c => c.type === 'text').map(c => c.text).join('\n').trim();
     if (!toolUse && !textoLibre) throw new Error(data && data.stop_reason === 'max_tokens' ? 'La respuesta de la IA se cortó antes de terminar — probá de nuevo.' : 'La IA no devolvió una respuesta con la forma esperada.');
-    let parsed = toolUse ? (toolUse.input || {}) : null;
+    parsed = toolUse ? (toolUse.input || {}) : null;
     if (!parsed) {
       parsed = procesosStep2ExtraerJsonAcciones(textoLibre);                       // escribió el JSON como texto: se lo interpreta igual
       if (!parsed && (usarLoop || /\b(fij[eéo]|fij[ao]r|set[eé]|seteo|cambi[eéo]|cambios|adopt[eéo]|modific[eéo]|ajust[eéo]|dej[eéo]|recalcul|corrig|actualiz|apliqu[eé]|pus[eo]|subo|bajo)/i.test(textoLibre))) {
@@ -15468,9 +15850,21 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario) {
       }
       if (!parsed) parsed = { reply: textoLibre, acciones: [] };
     }
+    }
     if (typeof parsed.acciones === 'string') { try { parsed.acciones = JSON.parse(parsed.acciones); } catch (_e) { parsed.acciones = []; } }
     if (!Array.isArray(parsed.acciones)) parsed.acciones = [];
     if (parsed.leccion_aprendida) procesosStep2PendingLeccion = { hoja: nombre, texto: parsed.leccion_aprendida };
+
+    if (consulta) {   // no se aplica nada: queda como propuesta (o solo como respuesta, si no propone cambios)
+      if (avisoModulo) parsed.reply = (parsed.reply || '') + avisoModulo;
+      await procesosPropuestaRecibir(nombre, p, hPrev, parsed, { esAuto });
+      if (procesosCurrentProyecto === p) {
+        document.getElementById(statusId) && (document.getElementById(statusId).innerHTML = '');
+        procesosStep2RenderHojaPanel();
+        const card = document.getElementById('ps2-propuesta'); if (card && (esAuto || (parsed.acciones || []).length)) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      return true;
+    }
 
     // Hoja libre: la IA también puede cambiar la ESTRUCTURA (agregar/editar/quitar filas y fórmulas)
     let avisoEstructura = '';
@@ -15516,7 +15910,7 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario) {
     const registrarMotivo = (ref, a) => {
       nuevosMotivos[ref] = {
         motivo: ((a.motivo || '').trim() || ('respuesta al pedido: "' + msg.slice(0, 160) + '"')).slice(0, 500),
-        origen: esAuto ? 'autocompletado de la IA' : 'chat con la IA',
+        origen: op.parsed ? (a.delDisenador ? 'adoptado por el diseñador' : 'propuesta de la IA aprobada') : esAuto ? 'autocompletado de la IA' : 'chat con la IA',
         fecha: new Date().toLocaleDateString('es-AR'),
       };
     };
@@ -15593,6 +15987,11 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario) {
     const dd = Object.assign({}, p.diseno_data);
     dd.hojas = Object.assign({}, dd.hojas);
     const h = Object.assign({}, dd.hojas[nombre], hPrev, { valores: nuevosValores, celdasForzadas: celdasForzadasFinal, formulas: formulasNuevas, motivos: nuevosMotivos, chequeoReq: (dd.hojas[nombre] || {}).chequeoReq || hPrev.chequeoReq, confirmada: false });
+    if (op.parsed) {   // propuesta aprobada: se cierra y quedan los candados que eligió el diseñador
+      delete h.propuesta; h.autoCompletado = true;
+      h.fijados = ((op.antes || {}).fijados || []).slice(); h.fijadosForzo = ((op.antes || {}).fijadosForzo || []).slice();
+      (op.candados || []).forEach(c => procesosFijarEn(h, nombre, c.ref, c.fijar));
+    }
     h.chat = hPrev.chat.concat([{ role: 'assistant', content: (parsed.reply || '(sin respuesta)') + avisoEstructura + avisoModulo + diffTxt + extraTxt + pcAvisoTxt }]);
     dd.hojas[nombre] = h;
     await procesosSaveProyecto({ diseno_data: dd }, p);
@@ -15606,7 +16005,7 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario) {
     if (procesosCurrentProyecto === p) showMsg(statusId, 'error', '✕ ' + e.message);
     return false;
   } finally {
-    _procesosStep2Bloqueadas = null;
+    _procesosStep2Bloqueadas = null; _procesosStep2Fijados = null;
     _procesosStep2ChatEnviando[nombre] = false;
   }
 }
@@ -15835,6 +16234,7 @@ function procesosStep2RestaurarFormula(nombre, ref) {
 
 async function procesosStep2GuardarHoja(nombre) {
   const p = procesosCurrentProyecto;
+  if (((p.diseno_data.hojas || {})[nombre] || {}).propuesta && !confirm('Hay una propuesta de la IA sin aplicar en esta unidad. Si guardás, se guardan los valores ACTUALES de la hoja, no los propuestos. ¿Guardar igual?')) return;
   try {
     // Pliego: si todavía no están relacionados los requerimientos con esta hoja, se hace antes de guardar.
     await procesosStep2AsegurarChequeoReq(nombre);
@@ -21888,6 +22288,7 @@ async function procesosBuildContexto(hastaStep, incluirChatGeneral, incluirEquip
   const p = procesosCurrentProyecto;
   let ctx = `Proyecto: ${p.nombre}${p.cliente?' — Cliente: '+p.cliente:''}\n\n`;
   if (p.info_cliente?.campos || p.info_cliente?.corrientes?.length) ctx += `Información del cliente/proyecto:\n${procesosResumenCampos(p)}\n\n`;
+  { const cr = procesosCriteriosTxt(p); if (cr) ctx += cr.trim() + '\n\n'; }
   const refs = procesosRefsIncluidas(p);
   if (refs.length) ctx += `Proyectos anteriores similares tomados como referencia:\n${refs.map(r=>'- '+r.nombre+(r.motivo?' ('+r.motivo+')':'')).join('\n')}\n\n`;
   const fichasCtx = await procesosFichasTxt(p, hastaStep >= 4 ? ['general', 'propuesta'] : ['general']);
@@ -43506,7 +43907,7 @@ async function casoPlanillaCargar(forzar) {
   if (_casoPlan && !forzar && _casoPlan.emp === currentEmpresa && Date.now() - _casoPlan.t < 30 * 60 * 1000) return _casoPlan;
   const docs = await procesosGetDocumentosPorCategoria(['planilla_calculo']);
   if (!docs.length) throw new Error('No hay ninguna planilla de cálculo vinculada en Cfg Procesos IA (documento con categoría "Planilla de cálculo").');
-  const doc = docs[0], token = await getMsToken();
+  const doc = await procesosPlanillaVigente(docs), token = await getMsToken();
   const r = await fetch(`https://graph.microsoft.com/v1.0/sites/${doc.site_id}/drive/items/${doc.item_id}/content`, { headers: { Authorization: 'Bearer ' + token } });
   if (!r.ok) throw new Error('No se pudo descargar la planilla desde SharePoint (¿iniciaste sesión con Microsoft?).');
   const wb = XLSX.read(await r.arrayBuffer(), { type: 'array', cellFormula: true }), modelos = {};
