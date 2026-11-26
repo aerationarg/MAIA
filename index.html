@@ -132,7 +132,7 @@
     input, textarea, select { width: 100%; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface2); color: var(--text); font-family: inherit; font-size: 15px; outline: none; transition: border-color 0.15s; -webkit-appearance: none; }
     input:focus, textarea:focus { border-color: var(--text3); }
     input[type=checkbox] { width: 16px; height: 16px; padding: 0; flex-shrink: 0; -webkit-appearance: checkbox; appearance: checkbox; accent-color: var(--blue); cursor: pointer; }
-    input[type=radio] { width: auto; padding: 0; }
+    input[type=radio] { width: 16px; height: 16px; padding: 0; flex-shrink: 0; -webkit-appearance: radio; appearance: radio; accent-color: var(--blue); cursor: pointer; }
     label { font-size: 13px; color: var(--text2); display: block; margin-bottom: 6px; }
 
     .btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 14px; border-radius: var(--radius); font-size: 16px; font-weight: 500; font-family: inherit; cursor: pointer; border: none; transition: opacity 0.15s, transform 0.1s; }
@@ -448,7 +448,7 @@
     <div class="login-card">
       <div class="login-logo">
         <img src="icons/logo-aeration.png" alt="Aeration Argentina" />
-        <h1>MAIA <span id="maia-build-label">v.3</span></h1>
+        <h1>MAIA <span id="maia-build-label">v.4</span></h1>
         <p>Manejo de Aeration con IA</p>
       </div>
       <div id="login-error" class="login-error" style="display:none"></div>
@@ -505,7 +505,7 @@
       <img src="icons/logo-aeration.png" alt="Aeration" class="sidebar-logo" id="sidebar-logo-img" />
       <div class="sidebar-header-row">
         <div class="sidebar-header-text">
-          <h1>MAIA <span id="maia-build-label">v.3</span></h1>
+          <h1>MAIA <span id="maia-build-label">v.4</span></h1>
           <p>Manejo de Aeration con IA</p>
         </div>
         <button class="sidebar-toggle desktop-only" onclick="toggleSidebar()" title="Colapsar/expandir"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>
@@ -5380,13 +5380,22 @@ async function hallazgosGuardar(id) {
     } else {
       try { await hallazgosNotifyCoordinador(nombreActor, fields); }
       catch(notifyErr) { console.warn('No se pudo notificar a SGI:', notifyErr.message); }
-      showMsg(statusId,'success','✓ Guardado y enviado a revisión de SGI.');
+      showMsg(statusId,'success', hRow.ha_id ? `✓ Guardado y enviado a revisión de SGI. ${hRow.ha_id} se actualiza en el Excel recién cuando SGI lo apruebe.` : '✓ Guardado y enviado a revisión de SGI.');
     }
 
+    _hallazgosAviso = (document.getElementById(statusId) || {}).textContent || '';
     renderHallazgos();
   } catch(e) {
     showMsg(statusId,'error','✕ ' + e.message);
   }
+}
+let _hallazgosAviso = '';
+function hallazgosAvisoMostrar() {
+  const lista = document.getElementById('hallazgos-asignados-list'), card = lista && lista.closest('.card'); if (!card) return;
+  let el = document.getElementById('hallazgos-aviso');
+  if (!el) { el = document.createElement('div'); el.id = 'hallazgos-aviso'; el.style.marginBottom = '12px'; card.parentNode.insertBefore(el, card); }
+  if (!_hallazgosAviso) { el.style.display = 'none'; el.textContent = ''; return; }
+  showMsg('hallazgos-aviso', 'success', _hallazgosAviso); _hallazgosAviso = ''; el.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 async function hallazgosPatchCell(token, excelBase, cellAddress, value) {
@@ -5415,10 +5424,30 @@ async function hallazgosPatchFecha(token, excelBase, addr, valor) {
   await hallazgosPatchCell(token, excelBase, addr, serial);
 }
 let _hallazgosExistingCache = null; // [{id:'HA-778', row: 42}, ...] en orden natural de la hoja
-async function hallazgosLoadExistingList(forceRefresh) {
+// El Excel que corresponde a un hallazgo es el de SU empresa (las listas muestran los de todas); si esa empresa no tiene uno vinculado, el de la empresa actual
+async function hallazgosCfgDe(h) {
+  await hallazgosLoadCfg();
+  if (h && h.empresa && h.empresa !== currentEmpresa) {
+    const raw = await supaConfigGetSeguro('hallazgos_cfg_' + h.empresa); let c = null; try { c = raw ? JSON.parse(raw) : null; } catch (e) { c = null; }
+    if (c && c.excelId) return c;
+  }
+  return getHallazgosCfg();
+}
+// La fila guardada puede quedar vieja si alguien ordena, inserta o borra filas en el Excel. Antes de escribir (o borrar) se busca el HA-### en la columna ID:
+// devuelve la fila donde está hoy, o null si no está.
+async function hallazgosFilaDe(token, excelBase, haId, haRow) {
+  const resp = await fetch(excelBase + `range(address='C6:C2000')?$select=values`, { headers: { Authorization: 'Bearer ' + token } });
+  if (!resp.ok) throw new Error('No se pudo leer el Excel.');
+  const vals = ((await resp.json()).values || []).map(r => String(r[0] || '').trim().toUpperCase()), id = String(haId || '').trim().toUpperCase();
+  if (haRow && vals[haRow - 6] === id) return haRow;
+  const filas = vals.map((v, i) => v === id ? 6 + i : 0).filter(Boolean);
+  if (filas.length > 1) throw new Error(`En el Excel hay más de una fila con el ID ${haId} (filas ${filas.join(', ')}). No se escribió nada: corregí el Excel y volvé a intentar.`);
+  return filas[0] || null;
+}
+async function hallazgosLoadExistingList(forceRefresh, cfgDestino) {
   if (_hallazgosExistingCache && !forceRefresh) return _hallazgosExistingCache;
   await hallazgosLoadCfg();
-  const cfg = getHallazgosCfg();
+  const cfg = cfgDestino || getHallazgosCfg();
   if (!cfg.excelId) throw new Error('No hay Excel configurado en Cfg Hallazgos.');
   const token = await getMsToken();
   const excelBase = `https://graph.microsoft.com/v1.0/sites/${cfg.excelS}/drive/items/${cfg.excelId}/workbook/worksheets('Hallazgos')/`;
@@ -5438,15 +5467,18 @@ async function hallazgosLoadExistingList(forceRefresh) {
 // guardado), reutiliza esa misma fila; si es la primera vez, genera el próximo HA-### y usa
 // una fila nueva — nunca se pide elegir manualmente en cuál insertar.
 async function hallazgosInsertarEnExcel(id, hRow, fields) {
-  await hallazgosLoadCfg();
-  const cfg = getHallazgosCfg();
+  const cfg = await hallazgosCfgDe(hRow);
   if (!cfg.excelId) throw new Error('No hay Excel configurado. Pedile a un Admin que lo seleccione en Cfg Hallazgos.');
   const token = await getMsToken();
   const excelBase = `https://graph.microsoft.com/v1.0/sites/${cfg.excelS}/drive/items/${cfg.excelId}/workbook/worksheets('Hallazgos')/`;
   let targetRow = hRow.ha_row;
   let newId = hRow.ha_id;
+  if (targetRow && newId) {
+    targetRow = await hallazgosFilaDe(token, excelBase, newId, targetRow);
+    if (!targetRow) throw new Error(`No encuentro ${newId} en la columna ID del Excel vinculado (¿se borró la fila, cambió el número o se movieron las columnas?). No se escribió nada, para no pisar otro hallazgo.`);
+  }
   if (!targetRow) {
-    const list = await hallazgosLoadExistingList(true);
+    const list = await hallazgosLoadExistingList(true, cfg);
     let maxNum = 0;
     targetRow = 6;
     list.forEach(x => {
@@ -5482,7 +5514,7 @@ function hallazgosEstadoBadge(h) {
   if (h.estado === 'pendiente' && h.rechazado_at) {
     return `<span class="badge badge-pending" style="color:var(--red);border-color:var(--red)" title="${esc(h.rechazo_comentario||'')}">Rechazado — a corregir</span>`;
   }
-  const label = { pendiente: h.asignado_a ? 'Asignado a '+(h.asignado_a_nombre||'—') : 'Pendiente', completado: 'En revisión de SGI', insertado: 'Insertado ('+(h.ha_id||'')+')' }[h.estado] || h.estado;
+  const label = { pendiente: h.asignado_a ? 'Asignado a '+(h.asignado_a_nombre||'—') : 'Pendiente', completado: h.ha_id ? 'Cambios de '+h.ha_id+' en revisión de SGI' : 'En revisión de SGI', insertado: 'Insertado ('+(h.ha_id||'')+')' }[h.estado] || h.estado;
   const cls = { pendiente:'badge-pending', completado:'badge-processing', insertado:'badge-done' }[h.estado] || 'badge-pending';
   return `<span class="badge ${cls}">${esc(label)}</span>`;
 }
@@ -5501,7 +5533,8 @@ function hallazgosRenderCompactItem(h, opts) {
         <div class="file-size">${new Date(h.created_at).toLocaleDateString('es-AR')}${h.creado_por_nombre?' · '+esc(h.creado_por_nombre):''}</div>
       </div>
       ${hallazgosEstadoBadge(h)}
-      <button class="np-item-remove" onclick="hallazgosToggleEdit('${h.id}')" title="Editar" style="margin-left:6px">✏️</button>
+      ${h.estado === 'completado' && hallazgosIsCoordSGI() ? `<button class="btn btn-primary btn-sm" style="width:auto;margin-left:6px" onclick="hallazgosIrARevision('${h.id}')">Revisar y aprobar</button>` : ''}
+      <button class="np-item-remove" onclick="hallazgosToggleEdit('${h.id}', this)" title="Editar" style="margin-left:6px">✏️</button>
       <button class="np-item-remove" onclick="verHistorial('hallazgo','${h.id}')" title="Ver historial" style="margin-left:2px">🕘</button>
       ${deleteBtn}
     </div>
@@ -5510,8 +5543,10 @@ function hallazgosRenderCompactItem(h, opts) {
 
 function hallazgosRenderEditForm(h) {
   const idPrefix = 'hedit-' + h.id;
+  const nota = h.ha_id ? (hallazgosIsCoordSGI() ? `Ya está en el Excel como ${h.ha_id}: al guardar se actualiza esa fila.` : `Ya está en el Excel como ${h.ha_id}. Lo que cambies pasa a revisión de SGI y llega al Excel recién cuando SGI lo aprueba.`) : '';
   return `
     <div class="result-card" style="margin-top:8px">
+      ${nota ? `<div class="hint" style="margin:0 0 10px"><b>${esc(nota)}</b></div>` : ''}
       ${hallazgosRenderFieldsForm(idPrefix, h)}
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-primary btn-sm" onclick="hallazgosGuardar('${h.id}')">${hallazgosSubmitBtnLabel()}</button>
@@ -5520,12 +5555,21 @@ function hallazgosRenderEditForm(h) {
     </div>`;
 }
 
-function hallazgosToggleEdit(id) {
-  const el = document.getElementById('hallazgo-edit-'+id);
+function hallazgosIrARevision(id) {
+  const card = document.getElementById('hallazgo-rev-' + id); if (!card) return false;
+  document.querySelectorAll(`[id="hallazgo-edit-${id}"]`).forEach(x => { x.innerHTML = ''; });
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' }); card.style.outline = '2px solid var(--blue)'; setTimeout(() => { card.style.outline = ''; }, 2500);
+  return true;
+}
+// El mismo hallazgo puede estar en varias listas: el formulario se abre debajo del lápiz que se tocó y es el único abierto (los campos no se pueden repetir en la pantalla)
+function hallazgosToggleEdit(id, btn) {
+  if (hallazgosIrARevision(id)) return;   // ya está desplegado en "para revisar": se edita ahí
+  const fila = btn && btn.closest('.file-item'), el = (fila && fila.nextElementSibling) || document.getElementById('hallazgo-edit-' + id);
   if (!el) return;
-  if (el.innerHTML) { el.innerHTML = ''; return; }
+  const estaba = !!el.innerHTML;
+  document.querySelectorAll(`[id="hallazgo-edit-${id}"]`).forEach(x => { x.innerHTML = ''; });
   const h = _hallazgosRowCache[id];
-  if (!h) return;
+  if (estaba || !h) return;
   el.innerHTML = hallazgosRenderEditForm(h);
 }
 
@@ -5544,11 +5588,12 @@ async function hallazgosEliminarConfirmado(id) {
     // igual seguimos con el borrado en MAIA (mejor eso que dejarlo sin poder eliminar).
     if (h?.ha_row) {
       try {
-        await hallazgosLoadCfg();
-        const cfg = getHallazgosCfg();
+        const cfg = await hallazgosCfgDe(h);
         const token = await getMsToken();
         const excelBase = `https://graph.microsoft.com/v1.0/sites/${cfg.excelS}/drive/items/${cfg.excelId}/workbook/worksheets('Hallazgos')/`;
-        await fetch(excelBase + `range(address='C${h.ha_row}:U${h.ha_row}')/clear`, {
+        const fila = h.ha_id ? await hallazgosFilaDe(token, excelBase, h.ha_id, h.ha_row) : h.ha_row;
+        if (!fila) throw new Error(`No encontré ${h.ha_id} en el Excel: no se borró ninguna fila.`);
+        await fetch(excelBase + `range(address='C${fila}:U${fila}')/clear`, {
           method:'POST', headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}, body: JSON.stringify({applyTo:'Contents'})
         });
         _hallazgosExistingCache = null;
@@ -5571,10 +5616,11 @@ function hallazgosRenderRevisionItem(h) {
   _hallazgosRowCache[h.id] = h;
   return `
     <div class="result-card" id="hallazgo-rev-${h.id}">
+      ${h.ha_id ? `<div class="hint" style="margin:0 0 6px"><b>Actualización de ${esc(h.ha_id)}:</b> ya está en el Excel; al confirmar se actualiza esa misma fila.</div>` : ''}
       <div class="result-filename">De: ${esc(h.creado_por_nombre||'—')}${h.asignado_a_nombre ? ' · completado por '+esc(h.asignado_a_nombre) : ''} · ${new Date(h.created_at).toLocaleDateString('es-AR')} <button class="np-item-remove" onclick="verHistorial('hallazgo','${h.id}')" title="Ver historial" style="margin-left:4px">🕘</button></div>
       ${hallazgosRenderFieldsForm('hedit-'+h.id, h)}
       <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn btn-primary" onclick="hallazgosGuardar('${h.id}')">✓ Confirmar e insertar en Excel</button>
+        <button class="btn btn-primary" onclick="hallazgosGuardar('${h.id}')">${h.ha_id ? '✓ Confirmar y actualizar ' + esc(h.ha_id) + ' en el Excel' : '✓ Confirmar e insertar en Excel'}</button>
         <button class="btn btn-secondary" style="color:var(--red)" onclick="hallazgosRechazar('${h.id}')">✕ Rechazar</button>
       </div>
       <div id="hedit-status-${h.id}"></div>
@@ -5636,6 +5682,7 @@ async function renderHallazgos() {
   if (newStatusEl) newStatusEl.innerHTML = '';
   hallazgosRenderNewForm();
   hallazgosCollapseNewForm();
+  hallazgosAvisoMostrar();
   if (typeof notifLoad === 'function') notifLoad();
   const session = JSON.parse(localStorage.getItem('daia_session')||'null');
   if (!session?.token || !currentUser?.id) return;
@@ -5813,9 +5860,30 @@ async function audProgramar() {
     if (!r.ok || !rows || !rows.length) throw new Error((rows && rows.message) || 'No se pudo guardar (¿se corrió el SQL docs/auditorias.sql?).');
     logEvento('auditoria', rows[0].id, 'programada', `${auditor.nombre || auditor.email} audita a ${area}`);
     await notifCreate(auditor.id, 'Te asignaron una auditoría interna', `Auditás el área ${area}${body.fecha_prevista ? ' (prevista para el ' + audFecha(body.fecha_prevista) + ')' : ''}. Completá el formulario en Auditorías.`, 'auditorias');
-    _audProgAbierta = false; _audMsg = `✓ Auditoría programada: ${auditor.nombre || auditor.email} audita a ${area}. Se le avisó en MAIA.`;
+    showMsg(st, 'loading', 'Avisando por mail…'); const txtMail = await audMailAuditor(rows[0]);
+    _audProgAbierta = false; _audMsg = `✓ Auditoría programada: ${auditor.nombre || auditor.email} audita a ${area}. Se le avisó en MAIA. ${txtMail}`;
     await audListar(); audRender();
   } catch (e) { showMsg(st, 'error', '✕ ' + e.message); }
+}
+
+// Aviso por mail al auditor (sale de la cuenta Microsoft de quien programa). Nunca frena la programación: devuelve el texto que se muestra en pantalla.
+async function audMailAuditor(a) {
+  const p = (_audPerf || []).find(x => x.id === a.auditor_id);
+  if (!p || !p.email) return '⚠ Esa persona no tiene mail cargado en MAIA: avisale por otro medio.';
+  const linea = (t, v) => v ? `<p><b>${t}:</b> ${esc(v)}</p>` : '';
+  try {
+    await hallazgosSendMail(`Auditoría interna asignada — área ${a.area_auditada}`,
+      `<p>Hola ${esc(p.nombre || '')}:</p><p>Te asignaron una auditoría interna.</p>${linea('Área auditada', a.area_auditada)}${linea('Fecha prevista', audFecha(a.fecha_prevista))}${linea('Responsable del área', a.responsable_area)}${linea('Alcance', a.alcance)}<p>Entrá a la sección <b>Auditorías</b> de MAIA para completar el formulario.</p><p><a href="https://aerationarg.github.io/MAIA/">Abrir MAIA</a></p>`, p.email);
+    logEvento('auditoria', a.id, 'aviso_mail', 'Aviso por mail a ' + p.email);
+    return `También se le mandó el aviso por mail a ${p.email}.`;
+  } catch (e) { return `⚠ No se pudo mandar el mail (${e.message}). Abrí la auditoría y tocá "Enviar aviso por mail".`; }
+}
+async function audReenviarMail() {
+  const a = _audAbierta; if (!a || _audOcupado) return; const st = 'aud-form-status';
+  try {
+    _audOcupado = true; showMsg(st, 'loading', 'Enviando el mail…'); await audPerfilesCargar();
+    const txt = await audMailAuditor(a); showMsg(st, txt.startsWith('⚠') ? 'error' : 'success', txt.startsWith('⚠') ? txt : '✓ ' + txt);
+  } finally { _audOcupado = false; }
 }
 
 // ── Formulario ──
@@ -5876,14 +5944,17 @@ function audFormHtml(a, edit, revisa) {
     <div class="card-label" style="margin-top:14px">6. Cierre y revisión del Responsable SGI</div>
     <div style="display:flex;gap:10px;flex-wrap:wrap"><div style="flex:1;min-width:200px"><label>Auditor/a</label><div style="font-size:13px">${esc(a.auditor_nombre || '—')}</div></div><div style="flex:1;min-width:200px"><label>Responsable del área</label><div style="font-size:13px">${esc(a.responsable_area || '—')}</div></div>
       <div style="flex:1;min-width:200px"><label>Revisión Responsable SGI</label><div style="font-size:13px">${a.revision ? esc(a.revision) + (a.revisado_por_nombre ? ' — ' + esc(a.revisado_por_nombre) : '') : '—'}</div></div></div>
-    <div style="margin-top:8px"><label>Autonomía del auditor${revisa ? ' (la define SGI)' : ''}</label><div style="display:flex;gap:14px;flex-wrap:wrap">${AUD_AUTONOMIA.map(o => `<label style="font-weight:400;font-size:13px;display:flex;gap:4px;align-items:center"><input type="radio" name="aud-autonomia" style="width:auto" ${a.autonomia === o ? 'checked' : ''} ${revisa ? '' : 'disabled'} onchange="audSet('autonomia','${o}')" /> ${o}</label>`).join('')}</div></div>
+    <div style="margin-top:8px"><label>Autonomía del auditor${revisa ? ' (la define SGI) <span style="color:#e05" title="Obligatorio para aprobar">*</span>' : ''}</label><div style="display:flex;gap:14px;flex-wrap:wrap">${AUD_AUTONOMIA.map(o => `<label style="font-weight:400;font-size:13px;display:flex;gap:4px;align-items:center"><input type="radio" name="aud-autonomia" style="width:auto" ${a.autonomia === o ? 'checked' : ''} ${revisa ? '' : 'disabled'} onchange="audSet('autonomia','${o}')" /> ${o}</label>`).join('')}</div></div>
     ${revisa ? `<div style="margin-top:10px"><label>Comentario de la revisión (obligatorio si requiere ajuste)</label><textarea rows="2" style="width:100%;resize:vertical" oninput="audSet('_revcom',this.value)">${esc(a._revcom || '')}</textarea></div>` : ''}
+    ${revisa && audPendientes(a).length ? `<label style="display:flex;gap:8px;align-items:center;font-size:13px;margin-top:8px;cursor:pointer"><input type="checkbox" ${a._cargarHz === false ? '' : 'checked'} onchange="audSet('_cargarHz',this.checked)" /> Al aprobar, cargar en Hallazgos las no conformidades y oportunidades de mejora (${audPendientes(a).length})</label>` : ''}
     ${reg}
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
       ${edit && !revisa ? `<button class="btn btn-secondary" onclick="audGuardar(false)">💾 Guardar borrador</button><button class="btn btn-primary" onclick="audGuardar(true)">✓ Enviar a revisión de SGI</button>` : ''}
       ${revisa ? `<button class="btn btn-primary" onclick="audRevisar(true)">✓ Conforme: aprobar y archivar</button><button class="btn btn-secondary" style="color:var(--red)" onclick="audRevisar(false)">↩ Requiere ajuste</button><button class="btn btn-secondary" onclick="audGuardar(false,true)">💾 Guardar cambios</button>` : ''}
       ${['enviada', 'aprobada', 'ajuste'].includes(a.estado) || (a.checklist || []).some(f => f.resultado) ? '<button class="btn btn-secondary" onclick="audDescargar()">⬇ Descargar Word</button>' : ''}
       ${a.estado === 'aprobada' && audEsSGI() && !(a.registro && a.registro.nombre) ? '<button class="btn btn-secondary" onclick="audArchivarAhora()">📁 Guardar en la carpeta de Calidad</button>' : ''}
+      ${a.estado === 'aprobada' && audEsSGI() && audPendientes(a).length ? `<button class="btn btn-primary" onclick="audCargarPendientes()">➕ Cargar en Hallazgos las NC / mejoras pendientes (${audPendientes(a).length})</button>` : ''}
+      ${audEsSGI() && ['programada', 'en_curso', 'ajuste'].includes(a.estado) ? '<button class="btn btn-secondary" onclick="audReenviarMail()">✉ Enviar aviso por mail</button>' : ''}
       ${audEsSGI() && a.estado !== 'aprobada' ? `<button class="btn btn-secondary" style="color:var(--red);margin-left:auto" onclick="audEliminar('${a.id}')">🗑 Eliminar</button>` : ''}
     </div><div id="aud-form-status"></div>`;
 }
@@ -5933,13 +6004,17 @@ async function audRevisar(conforme) {
     const fila = await audPatch(a.id, body);
     logEvento('auditoria', a.id, conforme ? 'aprobada' : 'ajuste', com || null);
     let extra = '';
+    if (conforme && a._cargarHz !== false) {
+      try { showMsg(st, 'loading', 'Cargando las no conformidades en Hallazgos…'); extra += audTextoCarga(await audCrearHallazgosAuto(fila)); }
+      catch (e) { extra += ' ⚠ Quedó aprobada pero no se pudieron cargar todos los hallazgos (' + e.message + '): abrila y tocá "Cargar en Hallazgos las NC / mejoras pendientes".'; }
+    }
     if (conforme) {
       try {
         showMsg(st, 'loading', 'Armando el registro y guardándolo en la carpeta de Calidad…');
         const r = await audArchivar(fila);
-        if (r.local) extra = ' No hay carpeta de Calidad vinculada (Cfg Auditorías): el Word se descargó.';
-        else { await audPatch(a.id, { registro: { ruta: r.ruta, nombre: r.nombre, web_url: r.web_url, pdf: r.pdf, at: new Date().toISOString() } }); extra = ` Registro guardado en ${r.ruta}${r.pdf ? ' (Word y PDF)' : ' (Word; el PDF no se pudo generar)'}.`; }
-      } catch (e) { extra = ' ⚠ Quedó aprobada pero no se pudo guardar el registro (' + e.message + '): abrila y tocá "Guardar en la carpeta de Calidad".'; }
+        if (r.local) extra += ' No hay carpeta de Calidad vinculada (Cfg Auditorías): el Word se descargó.';
+        else { await audPatch(a.id, { registro: { ruta: r.ruta, nombre: r.nombre, web_url: r.web_url, pdf: r.pdf, at: new Date().toISOString() } }); extra += ` Registro guardado en ${r.ruta}${r.pdf ? ' (Word y PDF)' : ' (Word; el PDF no se pudo generar)'}.`; }
+      } catch (e) { extra += ' ⚠ Quedó aprobada pero no se pudo guardar el registro (' + e.message + '): abrila y tocá "Guardar en la carpeta de Calidad".'; }
     }
     if (a.auditor_id) await notifCreate(a.auditor_id, conforme ? 'Auditoría interna aprobada' : 'Auditoría interna: requiere ajuste', conforme ? `SGI aprobó tu auditoría al área ${a.area_auditada}.` : `SGI pidió ajustes en tu auditoría al área ${a.area_auditada}: ${com}`, 'auditorias');
     _audAbierta = null; _audMsg = (conforme ? '✓ Auditoría aprobada.' : '✓ Se la devolviste al auditor con tu comentario.') + extra;
@@ -6040,19 +6115,77 @@ function audHzHtml(a, i, edit) {
   if (!(edit || audEsSGI())) return '';
   return `<button class="btn btn-secondary btn-sm" onclick="audCrearHallazgo(${i})">➕ Crear hallazgo${f.resultado === 'O' ? ' (oportunidad de mejora)' : ''}</button>`;
 }
+// Datos con los que se completa el hallazgo de una fila NC / oportunidad de mejora
+function audHallazgoDatos(a, f) {
+  const fecha = audFecha(a.fecha) || audFecha(a.fecha_prevista), area = hallazgosAreaOptions().includes(a.area_auditada) ? a.area_auditada : '';
+  return {
+    descripcion: `Auditoría interna al área ${a.area_auditada}${fecha ? ' (' + fecha + ')' : ''}. ${f.resultado === 'O' ? 'Oportunidad de mejora' : 'No conformidad'} en la verificación: ${f.pregunta}${f.comentario ? '\nDetalle: ' + f.comentario : ''}`,
+    origen_hallazgo: 'Auditoría Interna', tipo_hallazgo: f.resultado === 'O' ? 'OM' : '', estado_hallazgo: 'En Análisis', area_asociada: area,
+    evidencia_comentarios: `Planilla ${(_audCfg || AUD_CFG_DEF).codigo}, auditor/a ${a.auditor_nombre || '—'}${f.evidencia ? '. Evidencia revisada: ' + f.evidencia : ''}`
+  };
+}
+// Filas NC / oportunidad de mejora que todavía no tienen hallazgo (o cuyo hallazgo se eliminó)
+const audPendientes = a => ((a && a.checklist) || []).filter(f => ['NC', 'O'].includes(f.resultado) && String(f.pregunta || '').trim() && (!f.hallazgo_id || (_audHzOk && !_audHz[f.hallazgo_id])));
+// A quién se le asigna: el "Responsable de cargar las NC", si no el responsable del área y si no la única persona coordinadora del área auditada
+function audAsignado(a) {
+  const perf = _audPerf || [], porNombre = n => { const t = String(n || '').trim().toLowerCase(); return t ? perf.find(p => String(p.nombre || p.email || '').trim().toLowerCase() === t) : null; };
+  const coord = perf.filter(p => p.sector === a.area_auditada && p.coordinador);
+  return porNombre(a.resp_carga_nombre) || porNombre(a.responsable_area) || (coord.length === 1 ? coord[0] : null);
+}
+// Crea en Hallazgos todo lo pendiente de la auditoría. Con persona asignada queda "pendiente" (completa el análisis y la acción y lo envía a SGI);
+// sin nadie a quien asignar queda directo en la cola de revisión de SGI. Cada fila se marca apenas se crea, para no duplicar si algo falla a mitad de camino.
+async function audCrearHallazgosAuto(a) {
+  await Promise.all([audCfgCargar(), audPerfilesCargar()]); await audHzCargar(a);
+  const filas = audPendientes(a), res = { total: filas.length, creados: 0, asignado: null, aviso: '' };
+  if (!filas.length) return res;
+  const asig = audAsignado(a), actor = (currentUser && (currentUser.nombre || currentUser.email)) || 'SGI';
+  res.asignado = asig ? (asig.nombre || asig.email) : null;
+  for (let i = 0; i < filas.length; i++) {
+    const f = filas[i], campos = {};
+    HALLAZGOS_FIELDS.forEach(c => { campos[c.key] = c.type === 'date' ? null : ''; });
+    const body = Object.assign(campos, audHallazgoDatos(a, f), { empresa: a.empresa || currentEmpresa, creado_por: currentUser.id, creado_por_nombre: actor,
+      asignado_a: asig ? asig.id : null, asignado_a_nombre: asig ? (asig.nombre || asig.email) : null, asignado_a_email: asig ? (asig.email || null) : null, estado: asig ? 'pendiente' : 'completado' }, asig ? {} : { completado_at: new Date().toISOString() });
+    const r = await supaFetch('/rest/v1/hallazgos', { method: 'POST', headers: audH({ Prefer: 'return=representation' }), body: JSON.stringify(body) });
+    const rows = await r.json().catch(() => null);
+    if (!r.ok || !rows || !rows.length) throw new Error(`No se pudo crear el hallazgo ${i + 1} de ${filas.length}: ${(rows && rows.message) || 'HTTP ' + r.status}`);
+    if (!f.rid) f.rid = 'r' + Date.now().toString(36) + i;
+    f.hallazgo_id = rows[0].id; _audHz[rows[0].id] = rows[0]; res.creados++;
+    const cambios = { checklist: a.checklist, updated_at: new Date().toISOString() };
+    if (!a.fecha_carga) cambios.fecha_carga = a.fecha_carga = new Date().toISOString().slice(0, 10);
+    if (!a.resp_carga_nombre) cambios.resp_carga_nombre = a.resp_carga_nombre = res.asignado || actor;
+    await audPatch(a.id, cambios);
+    logEvento('hallazgo', rows[0].id, 'creado', 'Desde la auditoría al área ' + a.area_auditada);
+    if (asig) logEvento('hallazgo', rows[0].id, 'asignado', 'Asignado a ' + res.asignado);
+  }
+  if (asig && asig.email) {
+    try {
+      await hallazgosSendMail(`Hallazgos de la auditoría al área ${a.area_auditada} — para completar`,
+        `<p>Hola ${esc(asig.nombre || '')}:</p><p>De la auditoría interna al área <b>${esc(a.area_auditada)}</b> quedaron <b>${res.creados}</b> hallazgo(s) asignados a vos:</p><ul>${filas.map(f => `<li>${f.resultado === 'O' ? 'Oportunidad de mejora' : 'No conformidad'}: ${esc(f.pregunta)}</li>`).join('')}</ul><p>Entrá a la sección <b>Hallazgos</b> de MAIA para completar el análisis y la acción, y enviarlos a SGI.</p>`, asig.email);
+      res.aviso = ' Se le avisó por mail.';
+    } catch (e) { res.aviso = ` ⚠ No se pudo mandar el mail a ${res.asignado} (${e.message}); igual los ve en MAIA.`; }
+  }
+  return res;
+}
+const audTextoCarga = r => !r.total ? '' : r.asignado ? ` Se cargaron ${r.creados} hallazgo(s), asignados a ${r.asignado} para completar.${r.aviso}` : ` Se cargaron ${r.creados} hallazgo(s) en la cola de revisión de SGI (no encontré a quién asignarlos).`;
+async function audCargarPendientes() {
+  const a = _audAbierta; if (!a || _audOcupado || !audEsSGI()) return; const st = 'aud-form-status';
+  await audPerfilesCargar(); const n = audPendientes(a).length, asig = audAsignado(a);
+  if (!n || !confirm(`Se van a crear ${n} hallazgo(s) en MAIA${asig ? ', asignados a ' + (asig.nombre || asig.email) + ' (le llega un mail)' : ' en la cola de revisión de SGI'}. ¿Seguimos?`)) return;
+  try {
+    _audOcupado = true; showMsg(st, 'loading', 'Cargando los hallazgos…');
+    const r = await audCrearHallazgosAuto(a);
+    _audMsg = '✓' + audTextoCarga(r); await audListar(); audRender(); showMsg('aud-form-status', 'success', _audMsg);
+  } catch (e) { showMsg(st, 'error', '✕ ' + e.message); }
+  finally { _audOcupado = false; }
+}
 async function audCrearHallazgo(i) {
   const a = _audAbierta, f = a && a.checklist[i], st = 'aud-form-status'; if (!f) return;
   try {
     showMsg(st, 'loading', 'Preparando el hallazgo…');
     if (!f.rid) f.rid = 'r' + Date.now().toString(36) + i;
     await audPatch(a.id, { checklist: a.checklist, updated_at: new Date().toISOString() });   // queda guardada la marca de la fila antes de salir
-    const fecha = audFecha(a.fecha) || audFecha(a.fecha_prevista), area = hallazgosAreaOptions().includes(a.area_auditada) ? a.area_auditada : '';
     _audVinculo = { audId: a.id, rid: f.rid, area: a.area_auditada };
-    _hallazgoPrefill = {
-      descripcion: `Auditoría interna al área ${a.area_auditada}${fecha ? ' (' + fecha + ')' : ''}. ${f.resultado === 'O' ? 'Oportunidad de mejora' : 'No conformidad'} en la verificación: ${f.pregunta}${f.comentario ? '\nDetalle: ' + f.comentario : ''}`,
-      origen_hallazgo: 'Auditoría Interna', tipo_hallazgo: f.resultado === 'O' ? 'OM' : '', estado_hallazgo: 'En Análisis', area_asociada: area,
-      evidencia_comentarios: `Planilla ${(_audCfg || AUD_CFG_DEF).codigo}, auditor/a ${a.auditor_nombre || '—'}${f.evidencia ? '. Evidencia revisada: ' + f.evidencia : ''}`
-    };
+    _hallazgoPrefill = audHallazgoDatos(a, f);
     showMsg(st, 'success', '✓ Listo.');
     navSelect('hallazgos'); hallazgosToggleNewForm();
     const w = document.getElementById('hallazgos-new-form-wrap'); if (w) w.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -6144,10 +6277,11 @@ async function audPlanProgramar(id) {
     const coord = (_audPerf || []).filter(x => x.sector === a.area_auditada && x.coordinador);
     const body = { auditor_id: p.id, auditor_nombre: p.nombre || p.email, area_auditora: p.sector || a.area_auditora, estado: 'programada', checklist: audChecklistNuevo(), updated_at: new Date().toISOString() };
     if (!a.responsable_area && coord.length === 1) body.responsable_area = coord[0].nombre || coord[0].email;
-    await audPatch(id, body);
+    const filaProg = await audPatch(id, body);
     logEvento('auditoria', id, 'programada', `${body.auditor_nombre} audita a ${a.area_auditada} (plan ${_audPlanAnio})`);
     await notifCreate(p.id, 'Te asignaron una auditoría interna', `Auditás el área ${a.area_auditada}${a.fecha_prevista ? ' (prevista para el ' + audFecha(a.fecha_prevista) + ')' : ''}. Completá el formulario en Auditorías.`, 'auditorias');
-    _audAsignarId = ''; _audMsg = `✓ Auditoría programada: ${body.auditor_nombre} audita a ${a.area_auditada}. Se le avisó en MAIA.`;
+    showMsg(st, 'loading', 'Avisando por mail…'); const txtMail = await audMailAuditor(filaProg);
+    _audAsignarId = ''; _audMsg = `✓ Auditoría programada: ${body.auditor_nombre} audita a ${a.area_auditada}. Se le avisó en MAIA. ${txtMail}`;
     await audListar(); audRender();
   } catch (e) { showMsg(st, 'error', '✕ ' + e.message); }
 }
