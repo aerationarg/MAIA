@@ -448,7 +448,7 @@
     <div class="login-card">
       <div class="login-logo">
         <img src="icons/logo-aeration.png" alt="Aeration Argentina" />
-        <h1>MAIA <span id="maia-build-label">v.6</span></h1>
+        <h1>MAIA <span id="maia-build-label">v.7</span></h1>
         <p>Manejo de Aeration con IA</p>
       </div>
       <div id="login-error" class="login-error" style="display:none"></div>
@@ -505,7 +505,7 @@
       <img src="icons/logo-aeration.png" alt="Aeration" class="sidebar-logo" id="sidebar-logo-img" />
       <div class="sidebar-header-row">
         <div class="sidebar-header-text">
-          <h1>MAIA <span id="maia-build-label">v.6</span></h1>
+          <h1>MAIA <span id="maia-build-label">v.7</span></h1>
           <p>Manejo de Aeration con IA</p>
         </div>
         <button class="sidebar-toggle desktop-only" onclick="toggleSidebar()" title="Colapsar/expandir"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>
@@ -12712,11 +12712,12 @@ const procesosEquipoNuevo = o => Object.assign({ id: 'eq_' + procesosNuevoId(), 
 async function procesosEquipoAgregar(nombre) { await procesosUnidadGuardar(nombre, h => { h.equipos = procesosEquiposDe(h).concat([procesosEquipoNuevo()]); h.equiposConfirmados = false; }); procesosStep2RenderHojaPanel(); }
 async function procesosEquipoQuitar(nombre, eqId) { await procesosUnidadGuardar(nombre, h => { h.equipos = procesosEquiposDe(h).filter(e => e.id !== eqId); h.equiposConfirmados = false; }); procesosStep2RenderHojaPanel(); }
 function procesosEquipoFoto(nombre, e) {   // lo que valían sus demandas al confirmar, para avisar si después cambian
-  if (e.situacion === 'no_va' || e.clase === 'otro') return null;
+  if (e.situacion === 'no_va') return null;
+  if (e.clase === 'otro') { const v = e.cantidadDeHoja ? procesosDemandaLeer(nombre, e.demanda) : null; return v ? { q: null, presion: null, n: v.v } : null; }
   const c = procesosCaudalDe(e.clase, procesosDemandaLeer(nombre, e.demanda), e.horas), pr = (e.clase === 'aire' || e.clase === 'bombeo') ? procesosPresionDe(e.clase, procesosDemandaLeer(nombre, e.presion)) : null;
   return { q: c ? c.q : null, presion: pr };
 }
-const procesosEquipoCambio = (nombre, e) => { if (!e.foto) return false; const a = procesosEquipoFoto(nombre, e) || {}; return procesosCambio(a.q, e.foto.q) || procesosCambio(a.presion, e.foto.presion); };
+const procesosEquipoCambio = (nombre, e) => { if (!e.foto) return false; const a = procesosEquipoFoto(nombre, e) || {}; return procesosCambio(a.q, e.foto.q) || procesosCambio(a.presion, e.foto.presion) || (e.foto.n != null && procesosCambio(a.n, e.foto.n)); };
 async function procesosEquiposConfirmar(nombre) {
   const p = procesosCurrentProyecto, lista = procesosEquiposDe((p.diseno_data.hojas || {})[nombre]);
   if (lista.some(e => !String(e.nombre || '').trim())) { alert('Hay equipos sin nombre: completalos o quitalos.'); return; }
@@ -12740,6 +12741,7 @@ const PROC_V2_DEMANDAS = [
   { clase: 'aire', nombre: 'Soplantes', q: /^aire simultaneo que necesita/, p: /^presion que necesita/ },
   { clase: 'aire', nombre: 'Soplantes', q: /^aire que necesita/, p: /^presion que necesita/, salvoSi: /^aire simultaneo que necesita/ },
   { clase: 'aire', nombre: 'Soplantes de membranas', q: /^aire de membranas/, p: /^presion del aire de membranas/ },
+  { clase: 'otro', nombre: 'Aireadores', aireadores: true, q: /^aireadores todas las unidades/, potencia: /^potencia de cada aireador instalado/ },
   { clase: 'bombeo', nombre: 'Bombas de elevación', q: /^caudal a bombear$/, p: /^altura manometrica$/ },
   { clase: 'bombeo', nombre: 'Bombas de alimentación a la planta', q: /^caudal a bombear hacia la planta/, p: /^altura manometrica de esa bomba/ },
   { clase: 'bombeo', nombre: 'Bombas de recirculación de lodos', q: /^recirculacion de lodos total/, horas: 24 },
@@ -12757,20 +12759,32 @@ const PROC_V2_DEMANDAS = [
   { clase: 'dosificacion', nombre: 'Dosificadora de urea', q: /^urea por hora/ },
   { clase: 'dosificacion', nombre: 'Dosificadora de polímero', q: /^polimero puro por hora/ },
 ];
-function procesosDemandasDetectadas(model) {
+const procesosCeldaSistema = model => model && model.cells.find(c => /^sistema de (mezcla y )?aireacion/.test(procesosNormTxt(c.label)));
+const PROC_AIREADORES_NOMBRE = { 3: 'Aireadores sumergibles', 4: 'Aireadores superficiales', 5: 'Aireadores tipo jet / eyector', 6: 'Mezcladores sumergibles' };
+// nombre = la unidad: hace falta para saber qué sistema de aireación está elegido y cuántos aireadores pide
+function procesosDemandasDetectadas(model, nombre) {
   if (!model || !procesosEsPlanillaV2()) return [];
   const celdas = model.cells.map(c => ({ c, t: procesosNormTxt(c.label) })), buscar = re => celdas.find(x => re.test(x.t));
+  const valor = ref => { const v = nombre && ref ? procesosCeldaValor(nombre, ref) : null; return v ? v.v : null; };
+  const cs = procesosCeldaSistema(model), sis = cs ? valor(cs.ref) : null;
   return PROC_V2_DEMANDAS.map(d => {
     const q = buscar(d.q); if (!q || (d.salvoSi && buscar(d.salvoSi))) return null;
     const pr = d.p && buscar(d.p);
+    if (d.aireadores) {
+      const n = valor(q.c.ref); if (!(sis >= 3 && n > 0)) return null;
+      const pot = buscar(d.potencia);
+      return { clase: 'otro', nombre: PROC_AIREADORES_NOMBRE[sis] || d.nombre, demanda: { ref: q.c.ref }, presion: null, potencia: pot ? { ref: pot.c.ref } : null, horas: '', cantidad: n, reserva: 0, cantidadDeHoja: true };
+    }
+    // sin difusores (o sin aire) no hay soplante que proponer, salvo que el aireador pida aire
+    if (d.nombre === 'Soplantes' && sis != null && (sis >= 3 || sis === 0) && !(valor(q.c.ref) > 0)) return null;
     return { clase: d.clase, nombre: d.nombre, demanda: { ref: q.c.ref }, presion: pr ? { ref: pr.c.ref } : null, horas: d.horas || '' };
   }).filter(Boolean);
 }
 async function procesosEquiposDetectar(nombre) {
-  const det = procesosDemandasDetectadas(procesosStep2State.hojaModels[nombre]); let n = 0;
+  const det = procesosDemandasDetectadas(procesosStep2State.hojaModels[nombre], nombre); let n = 0;
   await procesosUnidadGuardar(nombre, h => {
     const ya = new Set(procesosEquiposDe(h).map(e => e.demanda && e.demanda.ref).filter(Boolean));
-    const nuevos = det.filter(d => !ya.has(d.demanda.ref)).map(d => procesosEquipoNuevo(Object.assign({}, d, { reserva: 1, origen: 'planilla', motivo: 'La planilla declara esta necesidad.' }))); n = nuevos.length;
+    const nuevos = det.filter(d => !ya.has(d.demanda.ref)).map(d => procesosEquipoNuevo(Object.assign({ reserva: 1 }, d, { origen: 'planilla', motivo: 'La planilla declara esta necesidad.' }))); n = nuevos.length;
     if (n) { h.equipos = procesosEquiposDe(h).concat(nuevos); h.equiposConfirmados = false; }
   });
   procesosStep2RenderHojaPanel();
@@ -12796,7 +12810,7 @@ async function procesosEquiposProponer(nombre) {
     const otras = procesosUnidadesTren(p).filter(n => n !== nombre).map(n => { const r = procesosEquiposResumenUnidad(p, n); return `- ${n}: ${r.length ? r.join('; ') : '(sin equipos definidos)'}`; }).join('\n');
     await procesosEquiposPlantillaCargar(); const pm = procesosEquiposPlantillaDeEtapa(nombre);
     const plantilla = pm && pm.equipos.length ? pm.equipos.map(e => `- ${e.tipo_equipo}${e.cuando ? ' (cuándo: ' + String(e.cuando).replace(/\s+/g, ' ').slice(0, 160) + ')' : ''}`).join('\n') : '';
-    const det = procesosDemandasDetectadas(model).map(d => `- ${d.nombre} [${d.clase}]: caudal en ${d.demanda.ref}${d.presion ? ', presión/altura en ' + d.presion.ref : ''}`).join('\n');
+    const det = procesosDemandasDetectadas(model, nombre).map(d => `- ${d.nombre} [${d.clase}]: ${d.cantidadDeHoja ? 'cantidad de equipos (' + d.cantidad + ') en ' + d.demanda.ref + (d.potencia ? ', potencia de cada uno en ' + d.potencia.ref : '') : 'caudal en ' + d.demanda.ref}${d.presion ? ', presión/altura en ' + d.presion.ref : ''}`).join('\n');
     const yaUsuario = procesosEquiposDe(h).filter(e => e.origen === 'usuario' || e.editado);
     const prompt = `Definí los EQUIPOS de la unidad "${nombre}" de una planta de tratamiento, para que el diseñador los revise ANTES de dar por cerrado el diseño.\nREGLAS:\n- Cada equipo se define en UN solo lugar. Si varias unidades usan la misma máquina (soplantes, bombas, dosificadoras), es "compartido" y todas usan el MISMO nombre de grupo. Una misma bomba también puede dar dos servicios (ej. recircular y purgar): dos equipos de bombeo en el mismo grupo, marcando "alterna" si no son a la vez.\n- Difusores, parrillas, agitadores, barredores y similares son propios de la unidad.\n- Para lo que necesita cada equipo usá SOLO celdas existentes de la hoja; si la hoja no lo calcula, dejá la celda vacía (no inventes valores).\n- Poné como "no_va" lo que suele llevar este tipo de unidad pero en este caso no corresponde, con el motivo.\n- No pongas marcas ni modelos.\n- Si hay una decisión abierta (compartir o no, qué funciona a la vez, tipo de equipo, reservas), preguntala en "preguntas".\n\nForma: ${h.geometria || 'sin definir'}; material: ${h.material || 'sin definir'}.\n${procesosCriteriosTxt(p)}\nCELDAS DE LA HOJA (ref | nombre | valor actual):\n${celdas}\n${det ? '\nNecesidades que la planilla declara:\n' + det : ''}\n${plantilla ? '\nEquipos habituales de la empresa para esta etapa (preferí estos nombres):\n' + plantilla : ''}\n\nGRUPOS COMPARTIDOS QUE YA EXISTEN:\n${grupos || '(ninguno)'}\n\nEQUIPOS DE LAS OTRAS UNIDADES:\n${otras || '(no hay otras unidades)'}${yaUsuario.length ? '\n\nEl diseñador ya cargó o corrigió estos equipos de esta unidad: NO los repitas ni los cambies:\n' + yaUsuario.map(e => '- ' + e.nombre).join('\n') : ''}\n\n${procesosResumenCampos(p)}`;
     const resp = await procesosIAFetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body: JSON.stringify({ model: procesosModelo(), max_tokens: 4000, tools: [PROCESOS_TOOL_EQUIPOS_UNIDAD], tool_choice: { type: 'tool', name: PROCESOS_TOOL_EQUIPOS_UNIDAD.name }, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }] }) });
@@ -12841,7 +12855,7 @@ function procesosEquipoFilaHtml(nombre, e, model, p) {
     ${e.situacion === 'propio' ? `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:5px"><span class="hint" style="margin:0">En servicio</span>${numI('cantidad', e.cantidad)}<span class="hint" style="margin:0">Reserva</span>${numI('reserva', e.reserva)}</div>` : ''}
     ${e.situacion === 'compartido' ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:5px"><span class="hint" style="margin:0">Grupo</span><select style="width:auto;font-size:12.5px;padding:4px 8px" onchange="${set('servicioId')}"><option value="">— elegir —</option>${grupos.map(s => `<option value="${s.id}" ${e.servicioId === s.id ? 'selected' : ''}>${esc(s.nombre)}</option>`).join('')}<option value="__nuevo__">＋ Grupo nuevo</option></select><label style="margin:0;display:flex;gap:4px;align-items:center;font-size:12.5px" title="Marcalo si NO funciona al mismo tiempo que los otros del grupo: no se suma, se toma el mayor de los que alternan"><input type="checkbox" style="width:auto" ${e.alterna ? 'checked' : ''} onchange="${set('alterna', 'this.checked')}" /> Alterna (no es a la vez)</label></div>` : ''}
     ${e.situacion !== 'no_va' && e.clase !== 'otro' ? `<div style="margin-top:5px;display:flex;flex-direction:column;gap:4px">${procesosDemandaHtml(nombre, e, 'demanda', e.clase === 'aire' ? 'Aire que pide' : e.clase === 'bombeo' ? 'Caudal que pide' : 'Dosis que pide', e.clase === 'aire' ? 'Nm3/h' : e.clase === 'bombeo' ? 'm3/h' : 'kg/h', model)}${c && c.porDia ? `<div style="display:flex;gap:6px;align-items:center"><span class="hint" style="margin:0;min-width:104px">Horas por día</span>${numI('horas', e.horas === '' ? 24 : e.horas)}<span class="hint" style="margin:0">→ ${esc(procesosNum(c.q))} m3/h</span></div>` : ''}${e.clase === 'aire' || e.clase === 'bombeo' ? procesosDemandaHtml(nombre, e, 'presion', e.clase === 'aire' ? 'Presión' : 'Altura manométrica', e.clase === 'aire' ? 'mbar' : 'mca', model) : ''}</div>` : ''}
-    ${e.motivo ? `<div class="hint" style="margin:4px 0 0;font-size:11.5px">${esc(e.motivo)}</div>` : ''}${cambio ? '<div style="font-size:12px;color:var(--red);font-weight:600;margin-top:3px">⚠ Lo que pide cambió desde que confirmaste los equipos: revisalo.</div>' : ''}</div>`;
+    ${e.motivo ? `<div class="hint" style="margin:4px 0 0;font-size:11.5px">${esc(e.motivo)}</div>` : ''}${cambio ? `<div style="font-size:12px;color:var(--red);font-weight:600;margin-top:3px">⚠ Lo que pide cambió desde que confirmaste los equipos: revisalo.${e.cantidadDeHoja ? ' La hoja ahora pide ' + esc(String((procesosDemandaLeer(nombre, e.demanda) || {}).v || 0)) + ' aireador(es): cambiá la cantidad si corresponde.' : ''}</div>` : ''}</div>`;
 }
 function procesosUnidadComoEsHtml(nombre, h, model) {
   const p = procesosCurrentProyecto; if (PROC_V2_AUX.includes(nombre) && procesosEsPlanillaV2()) return '';
@@ -12850,7 +12864,7 @@ function procesosUnidadComoEsHtml(nombre, h, model) {
   const cambios = lista.filter(e => procesosEquipoCambio(nombre, e)).length;
   const cf = procesosCeldaForma(model), vf = cf ? procesosCeldaValor(nombre, cf.ref) : null, geo = h.geometria || (vf && vf.v === 1 ? 'rectangular' : vf && vf.v === 2 ? 'circular' : '');
   const estado = h.equiposConfirmados ? `<span style="color:var(--green)">✓ confirmado (${lista.length} equipo${lista.length === 1 ? '' : 's'})</span>` : lista.length ? `<span style="color:#b8860b">${lista.length} equipo(s) sin confirmar</span>` : '<span class="hint" style="margin:0">equipos sin definir</span>';
-  const hayDet = procesosDemandasDetectadas(model).length, ocupado = st.equiposOcupado && st.equiposOcupado[nombre], err = st.equiposError && st.equiposError[nombre];
+  const hayDet = procesosDemandasDetectadas(model, nombre).length, ocupado = st.equiposOcupado && st.equiposOcupado[nombre], err = st.equiposError && st.equiposError[nombre];
   return `<div class="card" style="margin-bottom:10px">
     <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;cursor:pointer" onclick="procesosStep2State.comoEsAbierto=Object.assign({},procesosStep2State.comoEsAbierto,{'${safe}':${!abierto}});procesosStep2RenderHojaPanel()"><div class="card-label" style="margin:0">${abierto ? '▾' : '▸'} 🧩 Cómo es esta unidad</div><span class="hint" style="margin:0">${esc(geo ? (PROCESOS_GEOMETRIAS[geo] || geo) : 'forma sin definir')}</span>${estado}${cambios ? `<span style="color:var(--red);font-weight:600;font-size:12.5px">⚠ ${cambios} con cambios</span>` : ''}</div>
     ${abierto ? `<div style="display:flex;gap:8px;align-items:center;margin:8px 0"><span class="hint" style="margin:0">Forma</span><select style="width:auto;font-size:13px;padding:4px 8px" onchange="procesosUnidadForma('${safe}',this.value)"><option value="">Sin definir</option>${Object.entries(PROCESOS_GEOMETRIAS).map(([k, t]) => `<option value="${k}" ${geo === k ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>${procesosCeldaForma(model) ? '<span class="hint" style="margin:0">(también cambia la forma en la hoja)</span>' : ''}</div>
@@ -13067,14 +13081,14 @@ const procesosEstadoTxt = d => !d ? '' : d.estado === 'segura' ? '✓ No cambia 
 function procesosBloquesDeHoja(nombre) {
   const st = procesosStep2State, model = st.hojaModels[nombre]; if (!model || !procesosEsPlanillaV2()) return [];
   const h = (((procesosCurrentProyecto.diseno_data || {}).hojas) || {})[nombre] || {}, ws = st.workbook.Sheets[h.hojaBase || nombre]; if (!ws) return [];
-  const selector = k => k === 'forma' ? procesosCeldaForma(model) : k === 'mezcla' ? model.cells.find(c => /^tipo de mezcla/.test(procesosNormTxt(c.label))) : null;
+  const selector = k => k === 'forma' ? procesosCeldaForma(model) : k === 'mezcla' ? model.cells.find(c => /^tipo de mezcla/.test(procesosNormTxt(c.label))) : k === 'sis' ? procesosCeldaSistema(model) : null;
   const out = [];
   model.cells.forEach(c => {
     if (c.extra) return;
-    const celda = ws['H' + (XLSX.utils.decode_cell(c.ref).r + 1)], m = celda && /^(\w+)=(\d+)$/.exec(String(celda.v || '').trim()); if (!m) return;
+    const celda = ws['H' + (XLSX.utils.decode_cell(c.ref).r + 1)], m = celda && /^(\w+)=(\d+(?:,\d+)*)$/.exec(String(celda.v || '').trim()); if (!m) return;
     const sel = selector(m[1]); if (!sel) return;
     const v = procesosCeldaValor(nombre, sel.ref);
-    if (v && v.v != null && String(sel.label).includes('(')) out.push({ ref: c.ref, label: c.label, bloque: m[1] + '=' + m[2], aplica: v.v === Number(m[2]), selector: sel.label.replace(/\s*\(.*$/, '') });
+    if (v && v.v != null && String(sel.label).includes('(')) out.push({ ref: c.ref, label: c.label, bloque: m[1] + '=' + m[2], aplica: m[2].split(',').map(Number).includes(v.v), selector: sel.label.replace(/\s*\(.*$/, '') });
   });
   return out;
 }
@@ -18253,7 +18267,7 @@ function procesosP2Items(p) {
       const n = Number(e.cantidad) > 0 ? Number(e.cantidad) : 1, r = Number(e.reserva) > 0 ? Number(e.reserva) : 0;
       const dem = e.clase !== 'otro' ? procesosCaudalDe(e.clase, procesosDemandaLeer(u, e.demanda), e.horas) : null;
       const presion = (e.clase === 'aire' || e.clase === 'bombeo') ? procesosPresionDe(e.clase, procesosDemandaLeer(u, e.presion)) : null;
-      const it = { clave: 'u:' + u + ':' + e.id, grupo: false, etapa: donde, unidad: u, nombre: nom, clase: e.clase, n, r, cantidad: n + r, qTotal: dem ? procesosRed(dem.q) : null, q: dem && dem.q > 0 ? procesosRed(dem.q / n) : null, um: dem ? dem.um : '', presion: procesosRed(presion), kw: null, alimenta: [u], confirmado: !!h.equiposConfirmados && !procesosEquipoCambio(u, e), faltan: faltaDe(e.clase, dem && dem.q, presion) };
+      const it = { clave: 'u:' + u + ':' + e.id, grupo: false, etapa: donde, unidad: u, nombre: nom, clase: e.clase, n, r, cantidad: n + r, qTotal: dem ? procesosRed(dem.q) : null, q: dem && dem.q > 0 ? procesosRed(dem.q / n) : null, um: dem ? dem.um : '', presion: procesosRed(presion), kw: null, pot: e.potencia ? procesosRed((procesosDemandaLeer(u, e.potencia) || {}).v) : null, alimenta: [u], confirmado: !!h.equiposConfirmados && !procesosEquipoCambio(u, e), faltan: faltaDe(e.clase, dem && dem.q, presion) };
       items.set(it.clave, it);
     });
   });
@@ -18284,19 +18298,20 @@ function procesosP2Items(p) {
 // ── De un ítem del Paso 2 a una fila del Paso 3 ──
 const procesosSpecPares = s => String(s || '').split(';').map(x => x.trim()).filter(Boolean).map(x => { const i = x.indexOf(':'); return i > 0 ? { k: x.slice(0, i).trim(), v: x.slice(i + 1).trim() } : { k: '', v: x }; });
 const procesosSpecTxt = l => l.map(x => x.k ? x.k + ': ' + x.v : x.v).join('; ');
-const PROC_P2_CLAVES = ['caudal de aire por equipo', 'caudal por equipo', 'dosis por equipo', 'presion', 'altura manometrica'];
-const procesosSpecEsCapacidad = k => /caudal|dosis|capacidad de (aire|bombeo|dosificacion)|presion|altura|contrapresion|\bhead\b|\btdh\b|\bhmt\b|^potencia estimada/.test(procesosNormTxt(k));
+const PROC_P2_CLAVES = ['caudal de aire por equipo', 'caudal por equipo', 'dosis por equipo', 'presion', 'altura manometrica', 'potencia por equipo'];
+const procesosSpecEsCapacidad = k => /caudal|dosis|capacidad de (aire|bombeo|dosificacion)|presion|altura|contrapresion|\bhead\b|\btdh\b|\bhmt\b|^potencia estimada|^potencia por equipo/.test(procesosNormTxt(k));
 function procesosP2Pares(it) {
   const out = [];
   if (it.q > 0) out.push({ k: it.clase === 'aire' ? 'Caudal de aire por equipo' : it.clase === 'bombeo' ? 'Caudal por equipo' : 'Dosis por equipo', v: procesosNum(it.q) + ' ' + it.um });
   if (it.presion > 0) out.push({ k: it.clase === 'aire' ? 'Presión' : 'Altura manométrica', v: procesosNum(it.presion) + (it.clase === 'aire' ? ' mbar' : ' mca') });
+  if (it.pot > 0) out.push({ k: 'Potencia por equipo', v: procesosNum(it.pot) + ' kW' });
   return out;
 }
 function procesosP2Justif(it) {
   if (!it.grupo) return `Definido en el Paso 2 (${it.unidad}): ${it.n} en servicio + ${it.r} de reserva.` + (it.qTotal > 0 ? ` Necesidad total de la unidad: ${procesosNum(it.qTotal)} ${it.um}.` : '');
   return `Compartido, definido en el Paso 2 (${it.grupoNombre}): alimenta ${it.alimenta.join(', ')}. ${it.n} en servicio + ${it.r} de reserva (la reserva se cuenta una sola vez).` + (it.qTotal > 0 ? ` Caudal de diseño del grupo: ${procesosNum(it.qTotal)} ${it.um}${it.qAlt > 0 ? ` (${procesosNum(it.qSim)} a la vez + ${procesosNum(it.qAlt)} del mayor que alterna)` : ''}.` : '') + (it.kw > 0 ? ` Potencia estimada ${procesosNum(it.kw)} kW por equipo, a confirmar con la curva del proveedor.` : '');
 }
-const procesosP2Foto = it => ({ nombre: it.nombre, clase: it.clase, n: it.n, r: it.r, cantidad: it.cantidad, q: it.q, um: it.um, presion: it.presion, alimenta: it.alimenta.slice().sort().join(', '), justif: procesosP2Justif(it) });
+const procesosP2Foto = it => ({ nombre: it.nombre, clase: it.clase, n: it.n, r: it.r, cantidad: it.cantidad, q: it.q, um: it.um, presion: it.presion, pot: it.pot, alimenta: it.alimenta.slice().sort().join(', '), justif: procesosP2Justif(it) });
 const procesosP2Fila = it => ({ id: procesosNuevoId(), tipo: it.nombre, cantidad: it.cantidad, especificacion: procesosSpecTxt(procesosP2Pares(it)), modelo: '', justificacion: procesosP2Justif(it), p2: { clave: it.clave, foto: procesosP2Foto(it) } });
 function procesosP2Diferencias(f, it) {
   const d = [], alim = it.alimenta.slice().sort().join(', '), val = (x, um) => x == null ? 'sin dato' : procesosNum(x) + ' ' + (um || '');
@@ -18305,6 +18320,7 @@ function procesosP2Diferencias(f, it) {
   if (f.n !== it.n || f.r !== it.r) d.push(`cantidad: era ${f.n} + ${f.r} de reserva, ahora ${it.n} + ${it.r}`);
   if (cambio(it.q, f.q)) d.push(`${it.clase === 'dosificacion' ? 'dosis' : 'caudal'} de cada equipo: era ${val(f.q, f.um)}, ahora ${val(it.q, it.um || f.um)}`);
   if (cambio(it.presion, f.presion)) { const u = it.clase === 'aire' ? 'mbar' : 'mca'; d.push(`${it.clase === 'aire' ? 'presión' : 'altura'}: era ${val(f.presion, u)}, ahora ${val(it.presion, u)}`); }
+  if (cambio(it.pot, f.pot)) d.push(`potencia de cada equipo: era ${val(f.pot, 'kW')}, ahora ${val(it.pot, 'kW')}`);
   if (f.alimenta !== alim) d.push(`antes alimentaba ${f.alimenta}; ahora ${alim}`);
   return d;
 }
