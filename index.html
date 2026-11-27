@@ -448,7 +448,7 @@
     <div class="login-card">
       <div class="login-logo">
         <img src="icons/logo-aeration.png" alt="Aeration Argentina" />
-        <h1>MAIA <span id="maia-build-label">v.3</span></h1>
+        <h1>MAIA <span id="maia-build-label">v.4</span></h1>
         <p>Manejo de Aeration con IA</p>
       </div>
       <div id="login-error" class="login-error" style="display:none"></div>
@@ -505,7 +505,7 @@
       <img src="icons/logo-aeration.png" alt="Aeration" class="sidebar-logo" id="sidebar-logo-img" />
       <div class="sidebar-header-row">
         <div class="sidebar-header-text">
-          <h1>MAIA <span id="maia-build-label">v.3</span></h1>
+          <h1>MAIA <span id="maia-build-label">v.4</span></h1>
           <p>Manejo de Aeration con IA</p>
         </div>
         <button class="sidebar-toggle desktop-only" onclick="toggleSidebar()" title="Colapsar/expandir"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>
@@ -9769,6 +9769,8 @@ function renderProcesosStepContent() {
     const p = procesosCurrentProyecto;
     const step = p._viewingStep || p.paso_actual;
     const el = document.getElementById('procesos-step-content');
+    // las celdas conectadas toman lo último del Paso 1 y de las otras unidades antes de comparar y dibujar
+    if (step > 1 && procesosSyncListo(p)) { try { procesosStep2PropagarCadena(); } catch (e) { console.warn('No se pudo propagar el tren:', e.message); } }
     el.innerHTML = step === 1 ? procesosStep1Html(p) : step === 2 ? procesosStep2Html(p) : step === 3 ? procesosStep3Html(p) : procesosStep4Html(p);
     // Los mini-chats de cada unidad (Paso 2) y de cada etapa de equipos (Paso 3)
     // se re-arman enteros en cada mensaje — sin esto, siempre quedan mostrando
@@ -11454,7 +11456,7 @@ function procesosStep2Html(p) {
         </div>` : ''}
         <div style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);flex:1;min-width:160px">
           <input type="checkbox" ${h.seleccionada?'checked':''} onchange="procesosStep2ToggleHoja('${safe}',this.checked)" title="Incluir / sacar esta unidad del tren" />
-          <span>${opts.numero!=null?`<b>${opts.numero}.</b> `:''}<b>${esc(nombre)}</b>${h.motivo?' — '+esc(h.motivo):''}${h.confirmada?(desactualizada?' <span style="color:var(--red)" title="Una hoja de la que toma datos se actualizó después de guardar esta — revisala de nuevo">⚠ desactualizada</span>':' <span style="color:var(--green)">✓ definida</span>'):''}</span>
+          <span>${opts.numero!=null?`<b>${opts.numero}.</b> `:''}<b>${esc(nombre)}</b>${h.motivo?' — '+esc(h.motivo):''}${h.confirmada?(desactualizada?' <span style="color:var(--red)" title="Sus valores cambiaron desde que la guardaste: abrila para ver qué cambió">⚠ cambió desde que la guardaste</span>':' <span style="color:var(--green)">✓ definida</span>'):''}</span>
         </div>
         ${badges}
         ${h.seleccionada ? `<button class="btn btn-secondary btn-sm" onclick="procesosStep2AbrirHoja('${safe}')">${h.confirmada?'Editar':'Definir'} valores →</button>` : ''}
@@ -11506,6 +11508,7 @@ function procesosStep2Html(p) {
     ${cumplimiento.length ? `
     <div class="gap"></div>
     <label>Chequeo de cumplimiento vs. límites de vuelco</label>
+    ${dd.cumplimientoLimites !== undefined && dd.cumplimientoLimites !== procesosSyncLimites(p) ? '<p class="hint" style="color:var(--red);margin:0 0 4px">⚠ Los límites del Paso 1 cambiaron desde este chequeo: volvé a guardar la última unidad de la línea líquida.</p>' : ''}
     ${cumplimiento.map(r => `
       <div class="result-field">
         <span class="result-key">${esc(r.parametro)}</span>
@@ -11515,7 +11518,7 @@ function procesosStep2Html(p) {
     <div class="gap"></div>
     <button class="btn btn-primary" ${(!todasConfirmadas || algunaDesactualizada)?'disabled':''} onclick="procesosAvanzarPaso(3)">Continuar al Paso 3 →</button>
     ${(algunaSeleccionada && !todasConfirmadas) ? '<p class="hint" style="margin-top:6px">Definí y guardá los valores de cada unidad seleccionada para continuar.</p>' : ''}
-    ${(todasConfirmadas && algunaDesactualizada) ? '<p class="hint" style="margin-top:6px;color:var(--red)">Hay unidades marcadas ⚠ desactualizada — revisalas de nuevo antes de continuar.</p>' : ''}
+    ${(todasConfirmadas && algunaDesactualizada) ? '<p class="hint" style="margin-top:6px;color:var(--red)">Hay unidades marcadas ⚠ que cambiaron desde que las guardaste: abrilas y usá "Actualizar y guardar" antes de continuar.</p>' : ''}
   `;
 }
 
@@ -11851,6 +11854,9 @@ function procesosStep2DescribirFuente(f) {
 // datos (por mapeo) se guardó/confirmó DESPUÉS que ella — significa que se
 // volvió a tocar la etapa anterior y esta todavía no reflejó ese cambio.
 function procesosStep2HojaDesactualizada(nombre) {
+  // con la planilla cargada se comparan los valores reales; sin ella, queda el aviso por fechas de guardado
+  const cambios = procesosCurrentProyecto && procesosSyncComparable(procesosCurrentProyecto, ((procesosCurrentProyecto.diseno_data || {}).hojas || {})[nombre]) ? procesosSyncUnidad(procesosCurrentProyecto, nombre) : null;
+  if (cambios) return cambios.length > 0;
   const dd = procesosCurrentProyecto?.diseno_data || {};
   const h = dd.hojas?.[nombre];
   if (!h || !h.confirmada || !h.confirmada_at) return false;
@@ -12884,8 +12890,7 @@ function procesosServiciosCardHtml(p) {
 // Los valores se leen en vivo de la planilla: si se entra directo al Paso 3 o 4, primero hay que cargarla
 async function procesosEquiposPreparar(p) {
   if (!p || p !== procesosCurrentProyecto) return;
-  const usaCeldas = procesosUnidadesTren(p).some(n => procesosEquiposDe(p.diseno_data.hojas[n]).some(e => (e.demanda && e.demanda.ref) || (e.presion && e.presion.ref)));
-  if (!usaCeldas) return;
+  if (!procesosP2UsaCeldas(p)) return;
   procesosStep2ResetIfNeeded(p);
   if (!procesosStep2State.workbook && !procesosStep2State.loading) { try { await procesosStep2CargarPlanilla(); } catch (e) { console.warn('No se pudo cargar la planilla para leer los equipos:', e.message); } }
 }
@@ -15271,12 +15276,7 @@ function procesosStep2RenderHojaPanel() {
       ${h.modoCalculo ? '' : procesosMedidaHtml(nombre, h, model)}
       ${procesosFichaCardHtml(nombre, h, model)}
       ${procesosPropuestaCardHtml(nombre, h, model)}
-      ${procesosStep2HojaDesactualizada(nombre) ? `
-      <div class="card" style="margin-bottom:10px;border-color:var(--red)">
-        <p class="hint" style="color:var(--red)">⚠ Una hoja de la que toma datos se guardó de nuevo después que esta — puede estar desactualizada.</p>
-        <button class="btn btn-secondary btn-sm" style="margin-top:6px" onclick="procesosStep2GuardarHoja('${safe}')">↻ Actualizar y guardar</button>
-      </div>
-      ` : ''}
+      ${procesosSyncUnidadHtml(p, nombre)}
       <label>Tipo de hoja</label>
       <div style="display:flex;gap:8px;margin-bottom:10px">
         <button class="btn btn-sm ${h.tipo!=='auxiliar'?'btn-primary':'btn-secondary'}" style="width:auto" onclick="procesosStep2SetTipoHoja('${safe}','etapa')">Etapa</button>
@@ -16945,19 +16945,14 @@ async function procesosStep2GuardarHoja(nombre) {
     const ponderacionesNuevas = procesosStep2PropagarCadena(nombre);
     const model = procesosStep2State.hojaModels[nombre];
     const hf = procesosStep2GetHF(nombre);
-    const valoresConEtiqueta = {};
-    const ocultasHoja = ((p.diseno_data.hojas || {})[nombre] || {}).filasOcultas || [];
-    model.cells.forEach(c => {
-      if (ocultasHoja.includes(c.ref)) return; // fila ocultada a mano: no se pasa a los pasos siguientes
-      const v = procesosStep2ValorTexto(hf.getCellValue({ sheet: 0, row: c.row, col: c.col }));
-      valoresConEtiqueta[c.label + (c.unidad ? ' (' + c.unidad + ')' : '')] = v;
-    });
+    const valoresConEtiqueta = procesosStep2ValoresDeUnidad(nombre, (p.diseno_data.hojas || {})[nombre]);
     const dd = Object.assign({}, p.diseno_data);
     dd.hojas = Object.assign({}, dd.hojas);
     const h = Object.assign({ seleccionada: true, valores: {}, chat: [] }, dd.hojas[nombre]);
     h.confirmada = true;
     h.confirmada_at = new Date().toISOString();
-    h.valoresConEtiqueta = procesosFichaValoresConEtiqueta(nombre, h, valoresConEtiqueta);
+    h.valoresConEtiqueta = valoresConEtiqueta;
+    h.criteriosAlGuardar = procesosCriteriosTxt(p);
     dd.hojas[nombre] = h;
 
     if (ponderacionesNuevas[nombre]) {
@@ -16974,6 +16969,7 @@ async function procesosStep2GuardarHoja(nombre) {
     if (orden.length && nombre === ultimaLiquida && !procesosSinVuelco(p)) {
       showMsg('procesos-step2-status', 'loading', 'Verificando cumplimiento vs. límites de vuelco...');
       dd.cumplimiento = await procesosStep2ChequearCumplimiento(model, hf);
+      dd.cumplimientoLimites = procesosSyncLimites(p);
       if (procesosCurrentProyecto === p) { const st = document.getElementById('procesos-step2-status'); if (st) st.innerHTML = ''; }
     }
 
@@ -18215,7 +18211,7 @@ async function procesosP3Mutar(p, nombre, fn) {
 async function procesosP3MutarYDibujar(nombre, fn) { const p = procesosCurrentProyecto; await procesosP3Mutar(p, nombre, fn); if (procesosCurrentProyecto === p) renderProcesosStepContent(); }
 
 // ── ¿Se puede leer el Paso 2? (lo que sale de celdas necesita la planilla cargada; sin ella todo parecería "cambiado") ──
-const procesosP2UsaCeldas = p => procesosUnidadesTren(p).some(n => procesosEquiposDe(p.diseno_data.hojas[n]).some(e => (e.demanda && e.demanda.ref) || (e.presion && e.presion.ref)));
+const procesosP2UsaCeldas = p => procesosUnidadesTren(p).some(n => procesosSyncComparable(p, p.diseno_data.hojas[n]) || procesosEquiposDe(p.diseno_data.hojas[n]).some(e => (e.demanda && e.demanda.ref) || (e.presion && e.presion.ref)));
 function procesosP2Listo(p) {
   if (!procesosP2UsaCeldas(p)) return true;
   const st = procesosStep2State; return !!(st && st.proyectoId === p.id && st.workbook && !st.loading);
@@ -18363,6 +18359,7 @@ function procesosP3Pendientes(p, est) {
   return procesosStep3EtapasConfirmadas(p).map(n => {
     const e = procesosP3Etapa(p, n), x = est.porEtapa[n], t = [];
     if (x.pendientes) t.push(`${x.pendientes} aviso${x.pendientes === 1 ? '' : 's'} del Paso 2`);
+    if (procesosP3CambiosDiseno(p, n).length) t.push('cambió el diseño');
     if (e.propuesta && e.propuesta.items.length) t.push('propuesta sin aplicar');
     return t.length ? { n, txt: t.join(', ') } : null;
   }).filter(Boolean);
@@ -18691,6 +18688,8 @@ function procesosP3ResumenHtml(p, est) {
 function procesosP3InsigniasHtml(p, n, est) {
   const e = procesosP3Etapa(p, n), x = est.porEtapa[n], t = [], chip = (color, txt) => `<span style="color:${color};font-size:12px">${txt}</span>`;
   if (e.equipos.length && !e.confirmada) t.push(chip('var(--text2)', '📝 borrador'));
+  if (procesosP3CambiosDiseno(p, n).length) t.push(chip('#b8860b', '🔄 cambió el diseño'));
+  if ((procesosSyncUnidad(p, n) || []).length) t.push(chip('var(--red)', '⚠ Paso 2 sin guardar'));
   if (x.pendientes) t.push(chip(x.pendientes > x.nuevos.length ? 'var(--red)' : '#b8860b', x.pendientes > x.nuevos.length ? `⚠ ${x.pendientes} del Paso 2` : `📐 ${x.nuevos.length} por traer`));
   if (e.propuesta && e.propuesta.items.length) t.push(chip('var(--blue)', '✨ propuesta sin aplicar'));
   const nc = (e.consultas || []).length + x.preguntas.length;
@@ -18899,6 +18898,7 @@ function procesosStep3Html(p) {
     return `
       <div class="card-label">Paso 3 — Definir etapas y equipos</div>
       <p class="hint">Todavía no hay unidades/etapas confirmadas en el Paso 2 — volvé ahí para definirlas antes de seguir.</p>
+      ${procesosP3OcultasHtml(p)}
       <button class="btn btn-secondary" onclick="procesosVerPaso(2)">← Volver al Paso 2</button>
     `;
   }
@@ -18930,6 +18930,7 @@ function procesosStep3Html(p) {
     <button class="btn btn-secondary btn-sm" onclick="procesosStep3SugerirTodas()" style="margin-bottom:8px">${est.hay ? '✦ Completar / sugerir todas las etapas con IA' : '✦ Sugerir equipos de todas las etapas'}</button>
     <div id="procesos-step3-status-batch"></div>
     ${etapas.map(filaEtapa).join('')}
+    ${procesosP3OcultasHtml(p)}
     <div class="gap"></div>
     ${porRevisar.length ? `<p class="hint" style="margin-bottom:6px;color:#b8860b">⚠ Quedan cosas por revisar: ${porRevisar.map(x => esc(x.n) + ' (' + esc(x.txt) + ')').join(' · ')}</p>` : ''}
     <button class="btn btn-primary" onclick="procesosAvanzarPaso(4)">Continuar al Paso 4 →</button>
@@ -23816,6 +23817,7 @@ function procesosStep3EtapaPanelHtml(nombreEtapa) {
       ${!plantillaMatch && h.libre ? `<p class="hint" style="margin-bottom:8px">🆕 Unidad libre (hoja creada por IA): no tiene plantilla de equipos, así que "Sugerir equipos con IA" propone los equipos con criterio propio, sin lista cerrada.</p>` : ''}
       ${!plantillaMatch && !h.libre ? `<p class="hint" style="margin-bottom:8px">⚠ No hay una etapa configurada en Cfg Procesos IA &gt; Plantilla de equipos por etapa que coincida con "${esc(nombreEtapa)}" — agregala ahí para poder autocompletar y para que "Sugerir equipos con IA" funcione en esta etapa.</p>` : ''}
       <div id="procesos-step3-status"></div>
+      ${procesosP3DisenoHtml(p, nombreEtapa)}
       ${procesosP3DelPaso2Html(p, nombreEtapa, est)}
       ${procesosCatTarjetaHtml(p, nombreEtapa)}
       <button class="btn btn-primary btn-sm" onclick="procesosStep3SugerirEquipos('${safe}')">${delPaso2 ? '✦ Completar la lista con IA' : '✦ Sugerir equipos con IA'}</button>
@@ -24598,6 +24600,7 @@ async function procesosStep3ConfirmarEtapa(nombreEtapa) {
   const e = Object.assign({ equipos: [], chat: [], confirmada: false }, ed.etapas[nombreEtapa]);
   e.confirmada = true;
   e.confirmada_at = new Date().toISOString();
+  e.baseDiseno = procesosP3BaseDiseno(p, nombreEtapa);   // con qué diseño se dieron por buenos estos equipos
   ed.etapas[nombreEtapa] = e;
   try {
     await procesosSaveProyecto({ equipos_data: ed }, p);
@@ -25351,6 +25354,7 @@ function procesosStep4Html(p) {
   const c = pd.caratula;
   const abierta = procesosStep4State.seccionAbierta;
 
+  const aRevisar = new Set(procesosP4CambiosTexto(p).secciones);
   const filaSeccion = meta => {
     const sec = pd.secciones[meta.key] || { texto:'', chat:[] };
     const esAbierta = abierta === meta.key;
@@ -25358,7 +25362,7 @@ function procesosStep4Html(p) {
     return `
     <div class="field-row" style="padding:8px 0">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-        <span style="font-size:13px;color:var(--text)"><b>${esc(meta.label)}</b>${meta.key === 'intro_calidad_vuelco' && propVuelcoOmitido(p) ? ' <span style="color:var(--text2)">(no va: sin vuelco)</span>' : tieneContenido ? ' <span style="color:var(--green)">✓</span>' : ' <span style="color:var(--text2)">(vacío)</span>'}</span>
+        <span style="font-size:13px;color:var(--text)"><b>${esc(meta.label)}</b>${aRevisar.has(meta.key) ? ' <span style="color:#b8860b;font-size:12px">🔄 revisar</span>' : ''}${meta.key === 'intro_calidad_vuelco' && propVuelcoOmitido(p) ? ' <span style="color:var(--text2)">(no va: sin vuelco)</span>' : tieneContenido ? ' <span style="color:var(--green)">✓</span>' : ' <span style="color:var(--text2)">(vacío)</span>'}</span>
         ${meta.key === 'intro_calidad_vuelco' ? `<label style="display:flex;gap:4px;align-items:center;font-size:12px;cursor:pointer;margin-left:auto"><input type="checkbox" style="width:auto" ${propVuelcoOmitido(p) ? '' : 'checked'} onchange="procesosStep4SetSeccionExtra('intro_calidad_vuelco','omitir',!this.checked);renderProcesosStepContent()" /> Incluir</label>` : ''}
         <button class="btn btn-secondary btn-sm" onclick="procesosStep4ToggleSeccion('${meta.key}')">${esAbierta ? 'Cerrar' : 'Editar →'}</button>
       </div>
@@ -25375,6 +25379,8 @@ function procesosStep4Html(p) {
     ${procesosEscenariosInfo(p) ? `<p class="hint" style="margin:6px 0 10px;color:var(--blue)">🔀 La propuesta presenta las ${procesosAlternativasLista(p).length} alternativas (${procesosAlternativasLista(p).map(a => esc(a.etiqueta)).join(' · ')}): "Selección de tecnología" las compara, "Etapas de proceso" tiene un bloque por alternativa (con su flowsheet, implantación, etapas y lista de suministro) y cada una tiene su propio total. Para ajustar el diseño o los equipos de una, volvé a los pasos 2 y 3 y cambiá de alternativa.</p>` : ''}
     <p class="hint" style="margin:6px 0 10px">Se usa la plantilla vinculada como "Propuesta base" en Cfg Procesos IA — se completa con lo definido en los pasos anteriores, se puede editar cada sección a mano o pedirle ajustes a la IA por chat, y se genera el Word manteniendo el formato y la letra chica original.</p>
     <div id="procesos-step4-status"></div>
+    ${(() => { const u = procesosSyncUnidadesConCambios(p); return u.length ? `<p class="hint" style="margin:6px 0;color:var(--red)">⚠ En el Paso 2 hay cambios sin guardar en ${u.map(x => esc(x.n)).join(', ')}: la propuesta todavía usa los valores anteriores. ${procesosP3Boton('procesosVerPaso(2)', 'Ir al Paso 2')}</p>` : ''; })()}
+    ${procesosP4TextoHtml(p)}
     <button class="btn btn-primary" onclick="procesosStep4GenerarConIA()">✦ Generar contenido con IA</button>
     <p class="hint" style="margin-top:4px">Redacta las secciones (parámetros, calidad de vuelco, tecnología, etapas), sugiere los datos de la carátula y suma lo de la biblioteca de propuestas: el texto estándar de la tecnología (adaptado a este proyecto) y las fotos de los equipos, de la norma y de obras de referencia — todo en un solo paso. No toca las secciones de términos estándar — esas las podés editar o pedirle ajustes vos, si hace falta.</p>
     <div class="gap"></div>
@@ -25644,7 +25650,9 @@ function propRenombrarEtapasTexto(texto, mapa) {
 async function procesosStep4GenerarConIA(opts) {
   const p = procesosCurrentProyecto;
   procesosPropuestaSeedIfNeeded(p);
-  if (!(opts && opts.sinConfirmar)) {
+  const solo = (opts && opts.soloSecciones) || null, previo = solo ? JSON.parse(JSON.stringify(p.propuesta_data)) : null;
+  if (solo && !confirm('Se vuelve a redactar con IA: ' + solo.map(procesosP4NombreSeccion).join(', ') + '.\n\nSe reemplaza el texto de esas secciones (incluido lo que hayas cambiado a mano en ellas). Las demás, la carátula y la tabla de suministro y precios no se tocan.\n\n¿Seguir?')) return;
+  if (!solo && !(opts && opts.sinConfirmar)) {
     const secs = (p.propuesta_data && p.propuesta_data.secciones) || {};
     const conTexto = ['intro_parametros', 'intro_calidad_vuelco', 'intro_seleccion_tecnologia', 'etapas_proceso'].filter(k => secs[k] && String(secs[k].texto || '').trim());
     if (conTexto.length && !confirm('Generar el contenido con IA REEMPLAZA el texto de las secciones de la propuesta que ya tienen contenido (' + conTexto.length + ' de 4: parámetros, calidad de vuelco, selección de tecnología, etapas de proceso), incluidos los cambios que hayas hecho a mano o con el chat.\n\n¿Reemplazar?')) return;
@@ -25743,6 +25751,12 @@ async function procesosStep4GenerarConIA(opts) {
     let resumenBib = '';
     try { showMsg(statusId, 'loading', 'Agregando el texto estándar y las fotos de la biblioteca...'); resumenBib = (await procesosPropuestaAplicarBiblioteca(p, pd)).resumen; }
     catch (e) { resumenBib = 'No se pudo usar la biblioteca de propuestas: ' + e.message; }
+    if (solo) {   // lo que no se pidió vuelve a como estaba
+      Object.keys(pd.secciones).forEach(k => { if (!solo.includes(k) && previo.secciones[k]) pd.secciones[k] = previo.secciones[k]; });
+      pd.caratula = previo.caratula; pd.comercial_items = previo.comercial_items; pd.precios_grupo = previo.precios_grupo;
+      if (!solo.includes('etapas_proceso')) pd.nombres_etapas = previo.nombres_etapas;
+    }
+    pd.fuentes = { fecha: new Date().toISOString(), datos: procesosP4Fuentes(p) };   // con qué datos quedó redactado
     await procesosSaveProyecto({ propuesta_data: pd }, p);
     if (procesosCurrentProyecto === p) {
       renderProcesosStepContent();
@@ -25902,6 +25916,9 @@ async function procesosStep4Previsualizar() {
 }
 async function procesosStep4Descargar() {
   const statusId = 'procesos-step4-generar-status';
+  try { await procesosEquiposPreparar(procesosCurrentProyecto); } catch (e) { /* sin planilla no se compara el Paso 2 */ }
+  const pendientes = procesosSyncPendientesPropuesta(procesosCurrentProyecto);
+  if (pendientes.length && !confirm('Antes de generar: hay cosas de pasos anteriores sin actualizar.\n\n• ' + pendientes.slice(0, 10).join('\n• ') + (pendientes.length > 10 ? `\n…y ${pendientes.length - 10} más` : '') + '\n\n¿Generar el Word igual, como está?')) return;
   showMsg(statusId, 'loading', 'Generando el Word...');
   try {
     const { zip, doc } = await procesosStep4ConstruirDoc();
@@ -38855,6 +38872,154 @@ function procesosEscenariosContextoTxt(p, hastaStep) {
   return t;
 }
 // Ítems y totales de la propuesta comercial, por alternativa cuando hay dos
+// ═══ Procesos IA · lo que cambia en un paso se nota en los siguientes ═══
+// Al guardar una unidad, una etapa o generar la propuesta, queda una COPIA de lo que se usó. Acá se compara esa copia con lo que hay hoy,
+// por VALORES (no por fechas), así se detecta cualquier origen: datos del Paso 1, otra unidad, una fórmula, la planilla, el tren o los equipos.
+// Nada se pisa solo: se muestra qué cambió y la persona decide.
+
+// ── Paso 2: lo que vale hoy una unidad, igual que se guarda al confirmarla ──
+function procesosStep2ValoresDeUnidad(nombre, h) {
+  const model = procesosStep2State.hojaModels[nombre], hf = procesosStep2GetHF(nombre), ocultas = (h && h.filasOcultas) || [], base = {};
+  model.cells.forEach(c => {
+    if (ocultas.includes(c.ref)) return;   // fila ocultada a mano: no se pasa a los pasos siguientes
+    base[c.label + (c.unidad ? ' (' + c.unidad + ')' : '')] = procesosStep2ValorTexto(hf.getCellValue({ sheet: 0, row: c.row, col: c.col }));
+  });
+  return procesosFichaValoresConEtiqueta(nombre, h || {}, base);
+}
+const procesosSyncVacio = v => v === undefined || v === null || v === '';
+const procesosSyncIgual = (a, b) => (procesosSyncVacio(a) && procesosSyncVacio(b)) || (!procesosSyncVacio(a) && !procesosSyncVacio(b) && procesosIgualV(a, b));
+function procesosSyncCambios(antes, ahora) {
+  return [...new Set(Object.keys(antes || {}).concat(Object.keys(ahora || {})))].filter(k => !procesosSyncIgual((antes || {})[k], (ahora || {})[k])).map(k => ({ k, antes: (antes || {})[k], ahora: (ahora || {})[k] }));
+}
+const procesosSyncValor = v => procesosSyncVacio(v) ? '(vacío)' : typeof v === 'number' ? String(procesosFormatearNumero(v)) : String(v).slice(0, 60);
+function procesosSyncListo(p) { const st = procesosStep2State; return !!(st && p && st.proyectoId === p.id && st.workbook && !st.loading); }
+// Solo unidades confirmadas en MAIA (las de propuestas directas o importadas no salen de la planilla: no se comparan)
+const procesosSyncComparable = (p, h) => !!(p && p.origen !== 'propuesta' && h && h.confirmada && h.confirmada_at && h.valoresConEtiqueta);
+// Cambios de una unidad desde que se guardó. null = no se puede saber (planilla sin cargar)
+function procesosSyncUnidad(p, nombre) {
+  const h = ((p.diseno_data || {}).hojas || {})[nombre];
+  if (!procesosSyncComparable(p, h)) return [];
+  if (!procesosSyncListo(p) || p !== procesosCurrentProyecto) return null;
+  try { if (!procesosStep2GetHF(nombre) || !procesosStep2State.hojaModels[nombre]) return null; return procesosSyncCambios(h.valoresConEtiqueta, procesosStep2ValoresDeUnidad(nombre, h)); }
+  catch (e) { console.warn('No se pudo comparar "' + nombre + '":', e.message); return null; }
+}
+const procesosSyncUnidadesConCambios = p => procesosUnidadesTren(p).map(n => ({ n, cambios: procesosSyncUnidad(p, n) || [] })).filter(x => x.cambios.length);
+const procesosSyncListaCambios = (cambios, max) => cambios.slice(0, max || 6).map(c => `<div style="margin-left:8px">${esc(c.k)}: <s style="color:var(--text2)">${esc(procesosSyncValor(c.antes))}</s> → <b>${esc(procesosSyncValor(c.ahora))}</b></div>`).join('') + (cambios.length > (max || 6) ? `<div class="hint" style="margin:0 0 0 8px">…y ${cambios.length - (max || 6)} más</div>` : '');
+function procesosSyncUnidadHtml(p, nombre) {
+  const h = ((p.diseno_data || {}).hojas || {})[nombre] || {}, cambios = procesosSyncUnidad(p, nombre), safe = procesosSq(nombre);
+  const criterios = h.confirmada && h.criteriosAlGuardar !== undefined && h.criteriosAlGuardar !== procesosCriteriosTxt(p)
+    ? '<p class="hint" style="color:#b8860b;margin:0 0 8px">ℹ Cambiaron los criterios generales del proyecto desde que guardaste esta unidad: revisá si todavía los cumple.</p>' : '';
+  if (!procesosStep2HojaDesactualizada(nombre)) return criterios;
+  const detalle = cambios && cambios.length ? `<p class="hint" style="color:var(--red);margin:0 0 4px"><b>⚠ Desde que guardaste esta unidad cambiaron ${cambios.length} valor(es)</b> (por el Paso 1, otra unidad, la planilla o una fórmula). El Paso 3 y la propuesta siguen usando los de antes.</p><div style="font-size:12.5px">${procesosSyncListaCambios(cambios, 8)}</div>`
+    : '<p class="hint" style="color:var(--red)">⚠ Una hoja de la que toma datos se guardó de nuevo después que esta: puede estar desactualizada.</p>';
+  return criterios + `<div class="card" style="margin-bottom:10px;border-color:var(--red)">${detalle}<button class="btn btn-secondary btn-sm" style="margin-top:6px;width:auto" onclick="procesosStep2GuardarHoja('${safe}')">↻ Actualizar y guardar</button></div>`;
+}
+// El chequeo de vuelco del Paso 2 usa los límites del Paso 1: si cambian, hay que volver a calcularlo
+const procesosSyncLimites = p => (((p.info_cliente || {}).corrientes) || []).map(c => c.nombre + ':' + Object.entries(c.campos || {}).filter(([, v]) => v && typeof v === 'object' && v.limite_normativo != null && v.limite_normativo !== '').map(([k, v]) => k + '=' + v.limite_normativo).join(',')).join(';');
+
+// ── Paso 3: el diseño sobre el que se definieron los equipos de una etapa ──
+function procesosP3BaseDiseno(p, etapa) {
+  const hojas = (p.diseno_data || {}).hojas || {};
+  return Object.fromEntries([etapa].concat(procesosStep2AuxiliaresDe(p, etapa)).filter(n => hojas[n] && hojas[n].valoresConEtiqueta).map(n => [n, Object.assign({}, hojas[n].valoresConEtiqueta)]));
+}
+function procesosP3CambiosDiseno(p, etapa) {
+  const e = procesosP3Etapa(p, etapa); if (!e.baseDiseno || !e.equipos.length) return [];
+  const hoy = procesosP3BaseDiseno(p, etapa);
+  return [...new Set(Object.keys(e.baseDiseno).concat(Object.keys(hoy)))].flatMap(n => procesosSyncCambios(e.baseDiseno[n], hoy[n]).map(c => Object.assign({}, c, { k: (n !== etapa ? n + ' · ' : '') + c.k })));
+}
+function procesosP3DisenoRevisado(etapa) { const p = procesosCurrentProyecto, base = procesosP3BaseDiseno(p, etapa); procesosP3MutarYDibujar(etapa, e => { e.baseDiseno = base; }); }
+function procesosP3DisenoHtml(p, etapa) {
+  const sinGuardar = procesosSyncUnidad(p, etapa) || [], cambios = procesosP3CambiosDiseno(p, etapa);
+  return (sinGuardar.length ? `<div class="card" style="margin:8px 0;border-color:var(--red)"><p class="hint" style="color:var(--red);margin:0"><b>⚠ El Paso 2 de esta unidad tiene ${sinGuardar.length} cambio(s) sin guardar.</b> Acá todavía se usan los valores anteriores. ${procesosP3Boton('procesosVerPaso(2)', 'Ir al Paso 2 y actualizarla')}</p></div>` : '')
+    + (cambios.length ? `<div class="card" style="margin:8px 0;border:2px solid #b8860b"><div style="font-size:12.5px"><b>🔄 El diseño cambió desde que guardaste los equipos de esta etapa</b>${procesosSyncListaCambios(cambios, 8)}<p class="hint" style="margin:6px 0">Revisá cantidades, capacidades y modelos. Los equipos que vienen del Paso 2 además muestran su propio aviso en cada fila.</p>${procesosP3Boton(`procesosP3DisenoRevisado('${procesosP3Attr(etapa)}')`, '✓ Revisé: los equipos siguen bien')}</div></div>` : '');
+}
+// Etapas con equipos que hoy no se ven en el Paso 3: no se pierden, pero tampoco pueden desaparecer sin aviso
+function procesosP3Ocultas(p) {
+  const visibles = new Set(procesosStep3EtapasConfirmadas(p)), tren = new Set(procesosUnidadesTren(p)), hojas = (p.diseno_data || {}).hojas || {};
+  return Object.entries(((p.equipos_data || {}).etapas) || {}).filter(([n, e]) => !visibles.has(n) && (e.equipos || []).length && !(hojas[n] && hojas[n].tipo === 'auxiliar')).map(([n, e]) => ({ n, cant: e.equipos.length, enTren: tren.has(n) }));
+}
+function procesosP3BorrarOculta(n) {
+  if (!confirm(`¿Borrar los equipos guardados de "${n}"?\n\nEsa unidad ya no está en el tren. No se puede deshacer.`)) return;
+  const p = procesosCurrentProyecto, ed = Object.assign({}, p.equipos_data); ed.etapas = Object.assign({}, ed.etapas); delete ed.etapas[n];
+  procesosSaveProyecto({ equipos_data: ed }, p).then(() => { if (procesosCurrentProyecto === p) renderProcesosStepContent(); });
+}
+function procesosP3OcultasHtml(p) {
+  return procesosP3Ocultas(p).map(x => `<div class="field-row" style="padding:8px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px"><span style="flex:1;min-width:220px"><b>${esc(x.n)}</b> — ${x.cant} equipo(s) · <span style="color:#b8860b">${x.enTren ? '⏸ la unidad está sin guardar en el Paso 2: sus equipos se conservan, pero no van a la propuesta hasta que la guardes' : '⚠ la unidad ya no está en el tren'}</span></span>${x.enTren ? procesosP3Boton('procesosVerPaso(2)', 'Ir al Paso 2') : procesosP3Boton(`procesosP3BorrarOculta('${procesosP3Attr(x.n)}')`, 'Borrar sus equipos')}</div>`).join('');
+}
+
+// ── Paso 4: con qué datos se redactó el texto de la propuesta ──
+function procesosP4Fuentes(p) {
+  const info = p.info_cliente || {}, plano = {};
+  const poner = (k, v) => { if (v !== undefined && v !== null && v !== '') plano[k] = String(v).slice(0, 400); };
+  poner('Cliente', p.cliente); poner('Tecnología confirmada', p.tecnologia_confirmada);
+  Object.entries(info.campos || {}).forEach(([k, v]) => poner(k, v && typeof v === 'object' ? v.valor : v));
+  (info.corrientes || []).forEach(c => Object.entries(c.campos || {}).forEach(([k, v]) => { const o = v && typeof v === 'object' ? v : { valor: v }; poner(`${c.nombre} · ${k}`, [o.valor, o.unidad].filter(x => x !== undefined && x !== '').join(' ')); poner(`${c.nombre} · ${k} (límite)`, o.limite_normativo); }));
+  poner('Sin vuelco (etapa intermedia)', procesosSinVuelco(p) ? 'sí' : '');
+  const tren = {}, diseno = {}, equipos = {};
+  procesosAlternativasLista(p).forEach(a => {
+    const dd = a.proy.diseno_data || {}, hojas = dd.hojas || {}, ed = (a.proy.equipos_data && a.proy.equipos_data.etapas) || {}, pref = a.id ? a.etiqueta + ' · ' : '';
+    const orden = (dd.orden || []).filter(n => hojas[n] && hojas[n].seleccionada);
+    tren[pref + 'Tren'] = orden.join(' → ');
+    orden.filter(n => hojas[n].confirmada).forEach(n => { diseno[pref + n] = Object.assign({}, hojas[n].valoresConEtiqueta); });
+    orden.filter(n => ed[n] && ed[n].confirmada).forEach(n => { equipos[pref + n] = (ed[n].equipos || []).map(q => `${q.cantidad || 1} × ${[q.tipo, q.especificacion, q.modelo].filter(Boolean).join(' — ')}`); });
+  });
+  return JSON.parse(JSON.stringify({ paso1: plano, tren, diseno, equipos }));
+}
+const PROC_P4_SECCIONES_IA = ['intro_parametros', 'intro_calidad_vuelco', 'intro_seleccion_tecnologia', 'etapas_proceso'];
+// { grupos: [{ titulo, lineas: [html] }], secciones: [claves a revisar] }
+function procesosP4CambiosTexto(p) {
+  const pd = p.propuesta_data || {}, base = pd.fuentes && pd.fuentes.datos, out = { grupos: [], secciones: [] }; if (!base) return out;
+  const hoy = procesosP4Fuentes(p), secs = new Set();
+  const linea = (nombre, a, b) => `${esc(nombre)}: <s style="color:var(--text2)">${esc(procesosSyncValor(a))}</s> → <b>${esc(procesosSyncValor(b))}</b>`;
+  const grupo = (titulo, lineas, afecta) => { if (lineas.length) { out.grupos.push({ titulo, lineas }); afecta.forEach(s => secs.add(s)); } };
+  grupo('Datos del cliente (Paso 1)', procesosSyncCambios(base.paso1, hoy.paso1).map(c => linea(c.k, c.antes, c.ahora)), ['intro_parametros', 'intro_calidad_vuelco']);
+  grupo('Tren de tratamiento', procesosSyncCambios(base.tren, hoy.tren).map(c => linea(c.k, c.antes, c.ahora)), ['intro_seleccion_tecnologia', 'etapas_proceso']);
+  grupo('Diseño (Paso 2)', [...new Set(Object.keys(base.diseno || {}).concat(Object.keys(hoy.diseno)))].flatMap(u => {
+    if (!hoy.diseno[u]) return [`${esc(u)}: ya no está guardada`];
+    if (!(base.diseno || {})[u]) return [`${esc(u)}: se agregó`];
+    return procesosSyncCambios(base.diseno[u], hoy.diseno[u]).map(c => linea(u + ' · ' + c.k, c.antes, c.ahora));
+  }), ['etapas_proceso', 'intro_calidad_vuelco']);
+  grupo('Equipos (Paso 3)', [...new Set(Object.keys(base.equipos || {}).concat(Object.keys(hoy.equipos)))].flatMap(u => {
+    const a = (base.equipos || {})[u] || [], b = hoy.equipos[u] || [];
+    return a.filter(x => !b.includes(x)).map(x => `${esc(u)}: <s style="color:var(--text2)">${esc(x.slice(0, 110))}</s>`).concat(b.filter(x => !a.includes(x)).map(x => `${esc(u)}: <b>${esc(x.slice(0, 110))}</b> (nuevo o cambiado)`));
+  }), ['etapas_proceso']);
+  if (propVuelcoOmitido(p)) secs.delete('intro_calidad_vuelco');
+  out.secciones = PROC_P4_SECCIONES_IA.filter(s => secs.has(s));
+  return out;
+}
+async function procesosP4TextoRevisado() {
+  const p = procesosCurrentProyecto, pd = Object.assign({}, p.propuesta_data, { fuentes: { fecha: new Date().toISOString(), datos: procesosP4Fuentes(p) } });
+  await procesosSaveProyecto({ propuesta_data: pd }, p); renderProcesosStepContent();
+}
+function procesosP4RedactarCambiadas() {
+  const secciones = procesosP4CambiosTexto(procesosCurrentProyecto).secciones;
+  if (secciones.length) procesosStep4GenerarConIA({ soloSecciones: secciones });
+}
+const procesosP4NombreSeccion = k => (PROCESOS_PROPUESTA_SECCIONES.find(s => s.key === k) || { label: k }).label;
+const procesosP4HayTextoIA = pd => PROC_P4_SECCIONES_IA.some(k => String((((pd || {}).secciones || {})[k] || {}).texto || '').trim());
+function procesosP4TextoHtml(p) {
+  const pd = p.propuesta_data || {};
+  if (p.origen === 'propuesta') return '';
+  if (!pd.fuentes) return procesosP4HayTextoIA(pd) ? `<div class="card" style="margin:8px 0"><div style="font-size:12.5px">ℹ El texto de esta propuesta se armó antes de que MAIA anotara con qué datos, así que no puedo saber si está al día. Revisalo y avisame: desde ahí te marco lo que cambie. ${procesosP3Boton('procesosP4TextoRevisado()', '✓ Está al día')}</div></div>` : '';
+  const c = procesosP4CambiosTexto(p);
+  if (!c.grupos.length) return '<p class="hint" style="color:var(--green);margin:6px 0">✓ El texto está al día con los pasos 1 a 3.</p>';
+  return `<div class="card" style="margin:8px 0;border:2px solid #b8860b"><div class="card-label">🔄 Cambió desde que se redactó el texto (${esc(new Date(pd.fuentes.fecha).toLocaleDateString('es-AR'))})</div>
+    ${c.grupos.map(g => `<div style="font-size:12.5px;margin-bottom:4px"><b>${g.titulo}</b>${g.lineas.slice(0, 8).map(l => `<div style="margin-left:8px">${l}</div>`).join('')}${g.lineas.length > 8 ? `<div class="hint" style="margin:0 0 0 8px">…y ${g.lineas.length - 8} más</div>` : ''}</div>`).join('')}
+    <p class="hint" style="margin:6px 0">El texto no se cambia solo. Secciones para revisar: <b>${esc(c.secciones.map(procesosP4NombreSeccion).join(', ') || '—')}</b>. Mirá también la carátula.</p>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">${c.secciones.length ? procesosP3Boton('procesosP4RedactarCambiadas()', '✦ Volver a redactar solo esas con IA', 'Las demás secciones, la carátula y la tabla de precios no se tocan', 'btn-primary') : ''}${procesosP3Boton('procesosP4TextoRevisado()', '✓ Ya lo revisé')}</div></div>`;
+}
+// Todo lo que quedó sin actualizar entre pasos (para avisar en el Paso 4 y antes de generar el Word)
+function procesosSyncPendientesPropuesta(p) {
+  const t = [];
+  if (p.origen === 'propuesta') return t;
+  const u = procesosSyncUnidadesConCambios(p); if (u.length) t.push(`Paso 2: ${u.map(x => x.n).join(', ')} con cambios sin guardar`);
+  const sinGuardar = procesosUnidadesTren(p).filter(n => !p.diseno_data.hojas[n].confirmada); if (sinGuardar.length) t.push(`Paso 2: sin guardar ${sinGuardar.join(', ')}`);
+  procesosP3Pendientes(p).forEach(x => t.push(`Paso 3 · ${x.n}: ${x.txt}`));
+  const tabla = procesosP4Estado(p, JSON.parse(JSON.stringify(p.propuesta_data || {}))); if (tabla.total) t.push(`Tabla de suministro y precios: ${tabla.total} diferencia(s) con el Paso 3`);
+  const txt = procesosP4CambiosTexto(p); if (txt.grupos.length) t.push(`Texto: cambiaron ${txt.grupos.map(g => g.titulo).join(', ')} desde que se redactó`);
+  return t;
+}
+
 // ═══ Procesos IA · Paso 4: tabla de suministro y precios editable ═══
 // Ítem: { id, etapa (título del grupo), descripcion, cantidad, precio_unitario, alternativa?, alternativaEtiqueta?,
 //         origen?: { eqId, etapaP3 }  (viene de un equipo del Paso 3), base?: { descripcion, cantidad, etapa } (lo que decía el Paso 3 la última vez),
@@ -38885,7 +39050,10 @@ function procesosP4Vincular(p, pd, frescos) {
 // Qué es distinto entre el Paso 3 y la tabla (no cambia nada)
 function procesosP4Estado(p, pd) {
   pd = pd || p.propuesta_data || {};
-  const frescos = procesosPropuestaItemsDesdeEquipos(p), out = { nuevos: [], cambios: [], quitados: [], pausados: [], descartados: [] };
+  const out = { nuevos: [], cambios: [], quitados: [], pausados: [], descartados: [], total: 0 };
+  // una propuesta directa (cargada o importada) cuyas filas nunca salieron de equipos no se compara: sus filas son de la persona
+  if (p.origen === 'propuesta' && !(pd.comercial_items || []).some(it => it.origen)) { out.noAplica = true; return out; }
+  const frescos = procesosPropuestaItemsDesdeEquipos(p);
   procesosP4Vincular(p, pd, frescos);
   const porClave = new Map(frescos.map(f => [procesosP4Clave(f), f])), items = pd.comercial_items || [], enTabla = new Set(), fuera = new Set(pd.items_descartados || []);
   const alts = procesosAlternativasLista(p);
@@ -39041,6 +39209,7 @@ const procesosP4SinPrecio = (items, preciosGrupo) => items.filter(it => !it.sinP
 // ── Pantalla ──
 const procesosP4Boton = (onclick, texto, titulo, clase) => `<button class="btn ${clase || 'btn-secondary'} btn-sm" style="width:auto;padding:2px 8px;font-size:12px" ${titulo ? `title="${esc(titulo)}"` : ''} onclick="${onclick}">${texto}</button>`;
 function procesosP4SyncHtml(p, pd, est) {
+  if (est.noAplica) return '';
   if (!est.total && !est.pausados.length && !est.descartados.length) return '<p class="hint" style="color:var(--green);margin:0 0 8px">✓ La tabla está al día con los equipos del Paso 3.</p>';
   const s = k => procesosP3Attr(k), corto = t => String(t == null || t === '' ? '(vacío)' : t);
   const linea = (html) => `<div style="border-top:1px solid var(--border);padding:6px 0;font-size:12.5px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">${html}</div>`;
