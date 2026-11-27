@@ -448,7 +448,7 @@
     <div class="login-card">
       <div class="login-logo">
         <img src="icons/logo-aeration.png" alt="Aeration Argentina" />
-        <h1>MAIA <span id="maia-build-label">v.2</span></h1>
+        <h1>MAIA <span id="maia-build-label">v.3</span></h1>
         <p>Manejo de Aeration con IA</p>
       </div>
       <div id="login-error" class="login-error" style="display:none"></div>
@@ -505,7 +505,7 @@
       <img src="icons/logo-aeration.png" alt="Aeration" class="sidebar-logo" id="sidebar-logo-img" />
       <div class="sidebar-header-row">
         <div class="sidebar-header-text">
-          <h1>MAIA <span id="maia-build-label">v.2</span></h1>
+          <h1>MAIA <span id="maia-build-label">v.3</span></h1>
           <p>Manejo de Aeration con IA</p>
         </div>
         <button class="sidebar-toggle desktop-only" onclick="toggleSidebar()" title="Colapsar/expandir"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>
@@ -24988,9 +24988,9 @@ function procesosPropuestaFilaComercial(item) {
     + procesosPropuestaCeldaComercial(item.precio_unitario ? fmt(total) : '', 2268)
     + '</w:tr>';
 }
-function procesosPropuestaReemplazarTablaComercial(doc, items) {
+function procesosPropuestaReemplazarTablaComercial(doc, items, preciosGrupo) {
   const tbl = procesosPropuestaBuscarTabla(doc, 1, 'PROPUESTA COMERCIAL');
-  const xml = items.some(it => it.alternativa) ? procesosPropuestaFilasComercialAlternativas(items) : items.map((it,i) => procesosPropuestaFilaComercial(Object.assign({item:i+1}, it))).join('');
+  const xml = items.some(it => it.alternativa) ? procesosPropuestaFilasComercialAlternativas(items, preciosGrupo) : procesosP4FilasComercialXml(items, preciosGrupo, { n: 0 });
   procesosPropuestaReemplazarFilas(doc, tbl, 1, xml || procesosPropuestaFilaComercial({item:'',cantidad:'',descripcion:'(sin ítems cargados)',precio_unitario:0}));
 }
 // Condiciones Comerciales: tabla de filas fijas (etiqueta | valor) — solo se
@@ -25077,7 +25077,10 @@ function propSuministroTablaXml(items) {
 function propSuministroAltXml(id) {
   const ctx = _procesosPropCtx; if (!ctx) return '';
   const alt = ctx.alts.find(a => a.id === id); if (!alt) return '';
-  const items = procesosPropuestaItemsDeProyecto(ctx.p, alt.proy, null, null).map(it => ({ etapa: it.etapa, cantidad: it.cantidad, detalle: it.descripcion }));
+  // la lista sale de la tabla del Paso 4 (con lo editado); si no hay filas de esa alternativa, de sus equipos
+  const deTabla = ((ctx.p.propuesta_data || {}).comercial_items || []).filter(it => (it.alternativa || '') === id);
+  const items = deTabla.length ? procesosP4Suministro(deTabla).map(x => { const pref = ((deTabla.find(it => it.etapa === x.etapa) || {}).alternativaEtiqueta || '') + ' · '; return Object.assign(x, { etapa: String(x.etapa || '').startsWith(pref) ? x.etapa.slice(pref.length) : x.etapa }); })
+    : procesosPropuestaItemsDeProyecto(ctx.p, alt.proy, null, null).map(it => ({ etapa: it.etapa, cantidad: it.cantidad, detalle: it.descripcion }));
   return procesosPropuestaParrafoTituloEtapa('Lista de Suministro (Alternativa ' + id + ')') + propSuministroTablaXml(items);
 }
 // Inserta contenido justo antes de un encabezado de la plantilla
@@ -25128,9 +25131,9 @@ function procesosPropuestaAplicarDatos(doc, p) {
     procesosPropuestaReemplazarFilas(doc, tbl, 1, general.map(f => procesosPropuestaFilaSuministro(f[0], f[1])).join('') || procesosPropuestaFilaSuministro('', '(sin ítems generales)'));
     try { procesosPropuestaSetTextoParrafo(doc, procesosPropuestaBuscarEncabezado(doc, 2, 'Suministro'), 'Suministro general (todas las alternativas)'); } catch (e) { console.warn('No se pudo renombrar "Suministro":', e.message); }
   } else {
-    procesosPropuestaReemplazarTablaSuministro(doc, items.map(it => ({ cantidad: it.cantidad, detalle: it.descripcion, etapa: it.etapa })));
+    procesosPropuestaReemplazarTablaSuministro(doc, procesosP4Suministro(items));
   }
-  procesosPropuestaReemplazarTablaComercial(doc, items);
+  procesosPropuestaReemplazarTablaComercial(doc, items, pd.precios_grupo || {});
   procesosPropuestaReemplazarCondicionesComerciales(doc, pd.condiciones_comerciales || {});
   } finally { _procesosPropCtx = null; }
 }
@@ -25282,6 +25285,7 @@ function procesosPropuestaItemsDeProyecto(p, pp, alt, etiqueta) {
       const desc = [eq.tipo, eq.especificacion, eq.modelo].filter(Boolean).join(' — ') || '(sin descripción)';
       const nombreProp = ((p.propuesta_data && p.propuesta_data.nombres_etapas) || {})[nombre] || nombre;
       const it = { id: procesosNuevoId(), etapa: alt ? etiqueta + ' · ' + nombreProp : nombreProp, descripcion: desc, cantidad: eq.cantidad || 1, precio_unitario: null };
+      it.origen = { eqId: eq.id, etapaP3: nombre }; it.base = { descripcion: it.descripcion, cantidad: it.cantidad, etapa: it.etapa };
       if (alt) { it.alternativa = alt; it.alternativaEtiqueta = etiqueta; }
       items.push(it);
     });
@@ -25388,9 +25392,9 @@ function procesosStep4Html(p) {
 
     <div class="gap"></div>
     <label>Propuesta comercial — ítems y precios</label>
-    <p class="hint" style="margin-bottom:6px">Se cargan solos desde los equipos definidos en el Paso 3 — completá el precio unitario de cada uno (MAIA no tiene datos de costos).</p>
+    <p class="hint" style="margin-bottom:6px">De acá salen las tablas de Suministro y de Precios del Word. Se arma con los equipos del Paso 3 y podés cambiar textos, agregar filas (ingeniería, fletes, puesta en marcha), ordenar y agrupar. MAIA no tiene datos de costos: los precios los cargás vos.</p>
     ${procesosStep4ItemsHtml(items)}
-    <button class="btn btn-secondary btn-sm" style="margin-top:8px" onclick="procesosStep4RecargarItemsDesdeEquipos()">↻ Volver a traer ítems desde el Paso 3</button>
+    <div style="margin-top:10px"><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosP4Rehacer()" title="Descarta los cambios de la tabla y la arma de nuevo con los equipos del Paso 3">↺ Rehacer la tabla desde cero</button></div>
 
     <div class="gap"></div>
     <label>Condiciones comerciales</label>
@@ -25476,21 +25480,6 @@ function procesosStep4SetItemCampo(id, campo, val) {
   procesosSaveProyecto({ propuesta_data: pd }, p);
   renderProcesosStepContent();
 }
-function procesosStep4RecargarItemsDesdeEquipos() {
-  const p = procesosCurrentProyecto;
-  const pd = Object.assign({}, p.propuesta_data);
-  const preciosAnteriores = {};
-  (pd.comercial_items||[]).forEach(it => { preciosAnteriores[it.etapa+'|'+it.descripcion] = it.precio_unitario; });
-  const itemsNuevos = procesosPropuestaItemsDesdeEquipos(p);
-  const clavesNuevas = new Set(itemsNuevos.map(it => it.etapa+'|'+it.descripcion));
-  const perdidos = (pd.comercial_items||[]).filter(it => !clavesNuevas.has(it.etapa+'|'+it.descripcion));
-  const perdidosConPrecio = perdidos.filter(it => it.precio_unitario != null && it.precio_unitario !== '');
-  if (perdidos.length && !confirm(`Al volver a traer los ítems desde el Paso 3, ${perdidos.length} ítem${perdidos.length === 1 ? '' : 's'} actual${perdidos.length === 1 ? '' : 'es'} ya no coincide${perdidos.length === 1 ? '' : 'n'} con los equipos (renombrados, agregados a mano o que ya no están)${perdidosConPrecio.length ? ' y ' + perdidosConPrecio.length + ' tiene' + (perdidosConPrecio.length === 1 ? '' : 'n') + ' precio cargado que se perdería' : ''}.\n\nLos que sí coinciden conservan su precio.\n\n¿Continuar?`)) return;
-  pd.comercial_items = itemsNuevos.map(it => Object.assign({}, it, { precio_unitario: preciosAnteriores[it.etapa+'|'+it.descripcion] ?? null }));
-  procesosSaveProyecto({ propuesta_data: pd }, p);
-  renderProcesosStepContent();
-}
-
 // ── Nombres completos de las etapas en la propuesta ──
 // En el diseño las etapas se llaman como la planilla ("LA", "Sed 2°", "Pozo cloac"). En la propuesta tienen que figurar con un nombre
 // completo y claro ("Reactor biológico de lodos activados", "Sedimentador secundario"...). La IA propone el nombre de cada una al
@@ -25635,7 +25624,10 @@ function propAplicarNombresEtapas(pd, mapa) {
     if (!it.etapa) return it;
     const i = it.etapa.indexOf(' · ');
     const pref = i >= 0 ? it.etapa.slice(0, i + 3) : '', nom = i >= 0 ? it.etapa.slice(i + 3) : it.etapa;
-    return pd.nombres_etapas[nom] ? Object.assign({}, it, { etapa: pref + pd.nombres_etapas[nom] }) : it;
+    if (!pd.nombres_etapas[nom]) return it;
+    const nuevo = pref + pd.nombres_etapas[nom];
+    if (pd.precios_grupo) { const k = (it.alternativa || '') + '|' + it.etapa; if (pd.precios_grupo[k] !== undefined) { pd.precios_grupo[(it.alternativa || '') + '|' + nuevo] = pd.precios_grupo[k]; delete pd.precios_grupo[k]; } }
+    return Object.assign({}, it, { etapa: nuevo }, it.base && it.base.etapa === it.etapa ? { base: Object.assign({}, it.base, { etapa: nuevo }) } : {});
   });
   return pd;
 }
@@ -38863,39 +38855,275 @@ function procesosEscenariosContextoTxt(p, hastaStep) {
   return t;
 }
 // Ítems y totales de la propuesta comercial, por alternativa cuando hay dos
-function procesosStep4ItemsHtml(items) {
-  if (!items.length) return '<p class="hint">Todavía no hay equipos definidos en el Paso 3.</p>';
-  const tot = arr => arr.reduce((acc, it) => acc + (Number(it.cantidad) || 0) * (Number(it.precio_unitario) || 0), 0);
-  const fila = it => `
-      <div class="field-row" style="padding:4px 0;display:flex;gap:6px;align-items:center">
-        <span style="flex:2;font-size:13px">${esc(it.descripcion)}${it.etapa ? ` <span style="color:var(--text2);font-size:11px">(${esc(it.etapa)})</span>` : ''}</span>
-        <input value="${esc(String(it.cantidad))}" style="width:60px" onchange="procesosStep4SetItemCampo('${it.id}','cantidad',this.value)" />
-        <input value="${it.precio_unitario != null ? esc(String(it.precio_unitario)) : ''}" placeholder="0.00" style="width:120px" onchange="procesosStep4SetItemCampo('${it.id}','precio_unitario',this.value)" />
-        <span style="width:110px;font-size:13px">${it.precio_unitario ? procesosFormatearNumero((Number(it.cantidad) || 0) * (Number(it.precio_unitario) || 0)) : '—'}</span>
-      </div>`;
-  const cab = `
-      <div class="field-row" style="padding:2px 0 4px;display:flex;gap:6px;font-size:11px;color:var(--text2)">
-        <span style="flex:2">Descripción</span><span style="width:60px">Cant.</span><span style="width:120px">Precio unit. (USD)</span><span style="width:110px">Total</span>
-      </div>`;
-  if (!items.some(it => it.alternativa)) return cab + items.map(fila).join('') + `<div style="text-align:right;margin-top:6px;font-weight:600">Total: USD ${procesosFormatearNumero(tot(items))}</div>`;
-  const ids = [...new Set(items.map(it => it.alternativa || ''))];
-  return ids.map(id => {
-    const grupo = items.filter(it => (it.alternativa || '') === id);
-    const etiqueta = (grupo[0] && grupo[0].alternativaEtiqueta) || (id ? 'Alternativa ' + id : 'Sin alternativa');
-    return `<div class="card" style="margin:8px 0"><div class="card-label">${esc(etiqueta)}</div>${cab}${grupo.map(fila).join('')}<div style="text-align:right;margin-top:6px;font-weight:600">Total ${esc(etiqueta)}: USD ${procesosFormatearNumero(tot(grupo))}</div></div>`;
-  }).join('');
+// ═══ Procesos IA · Paso 4: tabla de suministro y precios editable ═══
+// Ítem: { id, etapa (título del grupo), descripcion, cantidad, precio_unitario, alternativa?, alternativaEtiqueta?,
+//         origen?: { eqId, etapaP3 }  (viene de un equipo del Paso 3), base?: { descripcion, cantidad, etapa } (lo que decía el Paso 3 la última vez),
+//         incluido? (va sin precio, como "Incluido"), sinSuministro?, sinPrecios? }
+// pd.precios_grupo = { "alt|grupo": precio }  ·  pd.items_descartados = [claves de equipos que se sacaron de la tabla]
+const procesosP4Clave = it => it.origen ? (it.alternativa || '') + '|' + it.origen.eqId : '';
+const procesosP4ClaveGrupo = (alt, etapa) => (alt || '') + '|' + (etapa || '');
+const PROC_P4_CAMPOS = ['descripcion', 'cantidad', 'etapa'];
+const PROC_P4_NOMBRE = { descripcion: 'Texto', cantidad: 'Cantidad', etapa: 'Grupo' };
+const procesosP4Igual = (a, b) => String(a == null ? '' : a) === String(b == null ? '' : b);
+const procesosP4Editado = (it, campo) => !!it.base && !procesosP4Igual(it[campo], it.base[campo]);
+const procesosP4Dinero = n => procesosFormatearNumero(Number(n) || 0);
+
+// Propuestas armadas antes: sus ítems no sabían de qué equipo salieron. Se vinculan por grupo y texto; si el equipo cambió, por su nombre (y queda como "cambió").
+function procesosP4Vincular(p, pd, frescos) {
+  const items = pd.comercial_items || [], tomadas = new Set(items.map(procesosP4Clave).filter(Boolean));
+  const libres = () => frescos.filter(f => !tomadas.has(procesosP4Clave(f)));
+  const sueltos = items.filter(it => !it.origen && !it.manual);
+  const atar = (it, f, base) => { it.origen = f.origen; it.base = base; tomadas.add(procesosP4Clave(f)); };
+  const mismo = (it, f) => (it.alternativa || '') === (f.alternativa || '') && it.etapa === f.etapa;
+  sueltos.forEach(it => { const f = libres().find(x => mismo(it, x) && x.descripcion === it.descripcion); if (f) atar(it, f, { descripcion: it.descripcion, cantidad: f.cantidad === it.cantidad ? f.cantidad : it.cantidad, etapa: it.etapa }); });
+  sueltos.filter(it => !it.origen).forEach(it => {
+    const tipo = procesosNormTxt(String(it.descripcion || '').split(' — ')[0]); if (!tipo) return;
+    const cands = libres().filter(x => mismo(it, x) && procesosNormTxt(String(x.descripcion).split(' — ')[0]) === tipo);
+    if (cands.length === 1) atar(it, cands[0], { descripcion: it.descripcion, cantidad: it.cantidad, etapa: it.etapa });
+  });
 }
-// Filas de la tabla comercial del Word: por alternativa, su título, sus ítems y su total
-function procesosPropuestaFilasComercialAlternativas(items) {
+// Qué es distinto entre el Paso 3 y la tabla (no cambia nada)
+function procesosP4Estado(p, pd) {
+  pd = pd || p.propuesta_data || {};
+  const frescos = procesosPropuestaItemsDesdeEquipos(p), out = { nuevos: [], cambios: [], quitados: [], pausados: [], descartados: [] };
+  procesosP4Vincular(p, pd, frescos);
+  const porClave = new Map(frescos.map(f => [procesosP4Clave(f), f])), items = pd.comercial_items || [], enTabla = new Set(), fuera = new Set(pd.items_descartados || []);
+  const alts = procesosAlternativasLista(p);
+  items.forEach(it => {
+    const k = procesosP4Clave(it); if (!k) return; enTabla.add(k);
+    const f = porClave.get(k);
+    if (f) {
+      const campos = PROC_P4_CAMPOS.filter(c => !procesosP4Igual(f[c], it.base ? it.base[c] : it[c])).map(c => ({ c, antes: it.base ? it.base[c] : it[c], ahora: f[c], editado: procesosP4Editado(it, c) && !procesosP4Igual(it[c], f[c]) }));
+      if (campos.length) out.cambios.push({ it, f, campos });
+      return;
+    }
+    // ¿el equipo sigue existiendo, pero en una etapa sin guardar?
+    const a = alts.find(x => x.id === (it.alternativa || '')) || alts[0], ed = (a.proy.equipos_data && a.proy.equipos_data.etapas) || {};
+    const donde = Object.keys(ed).find(n => (ed[n].equipos || []).some(q => q.id === it.origen.eqId));
+    if (donde && (((a.proy.diseno_data || {}).orden) || []).includes(donde)) out.pausados.push({ it, etapa: donde });
+    else out.quitados.push({ it });
+  });
+  frescos.forEach(f => { const k = procesosP4Clave(f); if (!enTabla.has(k)) (fuera.has(k) ? out.descartados : out.nuevos).push(f); });
+  out.total = out.nuevos.length + out.cambios.length + out.quitados.length;   // (lo pausado no cuenta: no se sabe si cambió)
+  return out;
+}
+
+// ── Cambios a la tabla ──
+async function procesosP4Mutar(fn) {
+  const p = procesosCurrentProyecto, pd = Object.assign({}, p.propuesta_data);
+  pd.comercial_items = (pd.comercial_items || []).map(it => Object.assign({}, it));
+  pd.precios_grupo = Object.assign({}, pd.precios_grupo); pd.items_descartados = (pd.items_descartados || []).slice();
+  fn(pd);
+  const guardado = procesosSaveProyecto({ propuesta_data: pd }, p);
+  renderProcesosStepContent();
+  await guardado;
+}
+// Inserta al final de su grupo (o de su alternativa), sin romper los grupos
+function procesosP4Insertar(lista, nuevo) {
+  const alt = nuevo.alternativa || '';
+  const hermano = nuevo.origen && lista.filter(it => (it.alternativa || '') === alt && it.origen && it.origen.etapaP3 === nuevo.origen.etapaP3).slice(-1)[0];
+  if (hermano) {   // lo anotado del Paso 3 sigue siendo el nombre del Paso 3: el grupo propio no cuenta como cambio
+    nuevo = Object.assign({}, nuevo, { etapa: hermano.etapa });
+    lista.splice(lista.indexOf(hermano) + 1, 0, nuevo); return;
+  }
+  let i = -1; lista.forEach((it, k) => { if ((it.alternativa || '') === alt && it.etapa === nuevo.etapa) i = k; });
+  if (i < 0) lista.forEach((it, k) => { if ((it.alternativa || '') === alt) i = k; });
+  if (i < 0) lista.push(nuevo); else lista.splice(i + 1, 0, nuevo);
+}
+function procesosP4Numero(texto) { const t = String(texto).trim(); if (!t) return ''; const n = procesosNumeroDe(t.replace(/^(usd|u\$s|\$)\s*/i, '')); return n == null ? null : n; }
+function procesosP4Campo(id, campo, valor) {
+  let v = valor;
+  if (campo === 'cantidad' || campo === 'precio_unitario') { v = procesosP4Numero(valor); if (v === null) { alert('Escribí un número.'); renderProcesosStepContent(); return; } if (campo === 'precio_unitario' && v === '') v = null; }
+  procesosP4Mutar(pd => { const it = pd.comercial_items.find(x => x.id === id); if (it) it[campo] = v; });
+}
+function procesosP4Marca(id, campo, v) { procesosP4Mutar(pd => { const it = pd.comercial_items.find(x => x.id === id); if (it) { if (v) it[campo] = true; else delete it[campo]; } }); }
+function procesosP4Mover(id, dir) {
+  procesosP4Mutar(pd => {
+    const l = pd.comercial_items, i = l.findIndex(x => x.id === id); if (i < 0) return;
+    const j = i + dir; if (j < 0 || j >= l.length || (l[j].alternativa || '') !== (l[i].alternativa || '')) return;
+    // al pasar el borde de su grupo, la fila pasa a ser del grupo vecino
+    if (l[j].etapa !== l[i].etapa) { l[i].etapa = l[j].etapa; return; }
+    const t = l[i]; l[i] = l[j]; l[j] = t;
+  });
+}
+// Los grupos son filas seguidas con el mismo título
+function procesosP4Bloques(items) {
+  const out = [];
+  items.forEach(it => { const u = out[out.length - 1]; if (u && u.alt === (it.alternativa || '') && u.etapa === it.etapa) u.items.push(it); else out.push({ alt: it.alternativa || '', etapa: it.etapa, items: [it] }); });
+  return out;
+}
+function procesosP4MoverGrupo(idPrimero, dir) {
+  procesosP4Mutar(pd => {
+    const bloques = procesosP4Bloques(pd.comercial_items), i = bloques.findIndex(b => b.items[0].id === idPrimero), j = i + dir;
+    if (i < 0 || j < 0 || j >= bloques.length || bloques[j].alt !== bloques[i].alt) return;
+    const t = bloques[i]; bloques[i] = bloques[j]; bloques[j] = t;
+    pd.comercial_items = bloques.flatMap(b => b.items);
+  });
+}
+function procesosP4RenombrarGrupo(idPrimero, nombre) {
+  const t = String(nombre).trim(); if (!t) { renderProcesosStepContent(); return; }
+  procesosP4Mutar(pd => {
+    const b = procesosP4Bloques(pd.comercial_items).find(x => x.items[0].id === idPrimero); if (!b) return;
+    const vieja = procesosP4ClaveGrupo(b.alt, b.etapa);
+    b.items.forEach(it => { it.etapa = t; });
+    if (pd.precios_grupo[vieja] !== undefined) { pd.precios_grupo[procesosP4ClaveGrupo(b.alt, t)] = pd.precios_grupo[vieja]; delete pd.precios_grupo[vieja]; }
+  });
+}
+function procesosP4PrecioGrupo(idPrimero, activo) {
+  procesosP4Mutar(pd => { const b = procesosP4Bloques(pd.comercial_items).find(x => x.items[0].id === idPrimero); if (!b) return; const k = procesosP4ClaveGrupo(b.alt, b.etapa); if (activo) pd.precios_grupo[k] = pd.precios_grupo[k] != null ? pd.precios_grupo[k] : ''; else delete pd.precios_grupo[k]; });
+}
+function procesosP4PrecioGrupoValor(idPrimero, valor) {
+  const v = procesosP4Numero(valor); if (v === null) { alert('Escribí un número.'); renderProcesosStepContent(); return; }
+  procesosP4Mutar(pd => { const b = procesosP4Bloques(pd.comercial_items).find(x => x.items[0].id === idPrimero); if (b) pd.precios_grupo[procesosP4ClaveGrupo(b.alt, b.etapa)] = v; });
+}
+const procesosP4FilaNueva = (alt, etiqueta, etapa) => Object.assign({ id: procesosNuevoId(), etapa, descripcion: '', cantidad: 1, precio_unitario: null, manual: true }, alt ? { alternativa: alt, alternativaEtiqueta: etiqueta } : {});
+function procesosP4AgregarFila(idPrimero) {
+  procesosP4Mutar(pd => { const b = procesosP4Bloques(pd.comercial_items).find(x => x.items[0].id === idPrimero); if (!b) return; const u = b.items[b.items.length - 1]; pd.comercial_items.splice(pd.comercial_items.indexOf(u) + 1, 0, procesosP4FilaNueva(u.alternativa, u.alternativaEtiqueta, u.etapa)); });
+}
+function procesosP4AgregarGrupo(alt) {
+  const nombre = prompt('Nombre del grupo nuevo (ej. "Ingeniería y puesta en marcha", "Fletes"):', ''); if (!nombre || !nombre.trim()) return;
+  const a = procesosAlternativasLista(procesosCurrentProyecto).find(x => x.id === alt);
+  procesosP4Mutar(pd => { const nuevo = procesosP4FilaNueva(alt, a && a.etiqueta, nombre.trim()); let i = -1; pd.comercial_items.forEach((it, k) => { if ((it.alternativa || '') === (alt || '')) i = k; }); if (i < 0) pd.comercial_items.push(nuevo); else pd.comercial_items.splice(i + 1, 0, nuevo); });
+}
+function procesosP4Quitar(id) {
+  const it = ((procesosCurrentProyecto.propuesta_data || {}).comercial_items || []).find(x => x.id === id); if (!it) return;
+  if (!confirm(`¿Sacar esta fila de la tabla?\n\n${it.descripcion || '(sin texto)'}${it.origen ? '\n\nEl equipo sigue en el Paso 3; podés volver a agregarlo desde acá.' : ''}`)) return;
+  procesosP4Mutar(pd => { if (it.origen) pd.items_descartados.push(procesosP4Clave(it)); pd.comercial_items = pd.comercial_items.filter(x => x.id !== id); });
+}
+
+// ── Traer lo que cambió en el Paso 3, sin pisar lo editado ──
+function procesosP4Aplicar(pd, p, accion, clave) {
+  const est = procesosP4Estado(p, pd);
+  const aplicarCambio = (c, pisar) => c.campos.forEach(x => {
+    if (x.editado && !pisar) return;
+    const viejo = procesosP4ClaveGrupo(c.it.alternativa, c.it.etapa);
+    c.it[x.c] = x.ahora; c.it.base = Object.assign({}, c.it.base, { [x.c]: x.ahora });
+    if (x.c === 'etapa' && pd.precios_grupo && pd.precios_grupo[viejo] !== undefined && !pd.comercial_items.some(z => procesosP4ClaveGrupo(z.alternativa, z.etapa) === viejo)) { pd.precios_grupo[procesosP4ClaveGrupo(c.it.alternativa, x.ahora)] = pd.precios_grupo[viejo]; delete pd.precios_grupo[viejo]; }
+  });
+  const cambio = () => est.cambios.find(c => procesosP4Clave(c.it) === clave);
+  if (accion === 'agregar') est.nuevos.filter(f => !clave || procesosP4Clave(f) === clave).forEach(f => procesosP4Insertar(pd.comercial_items, f));
+  else if (accion === 'restaurar') { const claves = new Set(est.descartados.map(procesosP4Clave)); pd.items_descartados = (pd.items_descartados || []).filter(k => !claves.has(k)); }
+  else if (accion === 'no_agregar') pd.items_descartados = (pd.items_descartados || []).concat([clave]);
+  else if (accion === 'actualizar') { const c = cambio(); if (c) aplicarCambio(c, true); }
+  else if (accion === 'dejar') { const c = cambio(); if (c) c.it.base = Object.assign({}, c.it.base, Object.fromEntries(c.campos.map(x => [x.c, x.ahora]))); }
+  else if (accion === 'quitar') pd.comercial_items = pd.comercial_items.filter(it => procesosP4Clave(it) !== clave);
+  else if (accion === 'manual') { const it = pd.comercial_items.find(x => procesosP4Clave(x) === clave); if (it) { delete it.origen; delete it.base; it.manual = true; } }
+  else if (accion === 'seguro') {   // todo lo que no pisa nada escrito por la persona
+    est.cambios.forEach(c => aplicarCambio(c, false));
+    est.nuevos.forEach(f => procesosP4Insertar(pd.comercial_items, f));
+  }
+}
+function procesosP4Sync(accion, clave) { procesosP4Mutar(pd => procesosP4Aplicar(pd, procesosCurrentProyecto, accion, clave)); }
+function procesosP4Rehacer() {
+  if (!confirm('¿Armar la tabla de nuevo desde el Paso 3?\n\nSe pierden los textos que hayas cambiado, las filas agregadas a mano, el orden y los grupos. Los precios de los equipos que sigan estando se conservan.')) return;
+  const p = procesosCurrentProyecto;
+  procesosP4Mutar(pd => {
+    const previos = new Map(pd.comercial_items.filter(it => it.origen).map(it => [procesosP4Clave(it), it]));
+    pd.comercial_items = procesosPropuestaItemsDesdeEquipos(p).map(f => { const v = previos.get(procesosP4Clave(f)); return v ? Object.assign(f, { precio_unitario: v.precio_unitario }, v.incluido ? { incluido: true } : {}) : f; });
+    pd.items_descartados = []; pd.precios_grupo = {};
+  });
+}
+
+// ── Totales ──
+function procesosP4Total(items, preciosGrupo) {
+  const lista = items.filter(it => !it.sinPrecios), grupos = new Set();
+  let total = 0;
+  lista.forEach(it => {
+    const k = procesosP4ClaveGrupo(it.alternativa, it.etapa);
+    if (preciosGrupo && preciosGrupo[k] !== undefined) { if (!grupos.has(k)) { grupos.add(k); total += Number(preciosGrupo[k]) || 0; } return; }
+    if (!it.incluido) total += (Number(it.cantidad) || 0) * (Number(it.precio_unitario) || 0);
+  });
+  return total;
+}
+const procesosP4SinPrecio = (items, preciosGrupo) => items.filter(it => !it.sinPrecios && !it.incluido && !(preciosGrupo && preciosGrupo[procesosP4ClaveGrupo(it.alternativa, it.etapa)] !== undefined) && !(Number(it.precio_unitario) > 0)).length
+  + Object.entries(preciosGrupo || {}).filter(([k, v]) => !(Number(v) > 0) && items.some(it => !it.sinPrecios && procesosP4ClaveGrupo(it.alternativa, it.etapa) === k)).length;
+
+// ── Pantalla ──
+const procesosP4Boton = (onclick, texto, titulo, clase) => `<button class="btn ${clase || 'btn-secondary'} btn-sm" style="width:auto;padding:2px 8px;font-size:12px" ${titulo ? `title="${esc(titulo)}"` : ''} onclick="${onclick}">${texto}</button>`;
+function procesosP4SyncHtml(p, pd, est) {
+  if (!est.total && !est.pausados.length && !est.descartados.length) return '<p class="hint" style="color:var(--green);margin:0 0 8px">✓ La tabla está al día con los equipos del Paso 3.</p>';
+  const s = k => procesosP3Attr(k), corto = t => String(t == null || t === '' ? '(vacío)' : t);
+  const linea = (html) => `<div style="border-top:1px solid var(--border);padding:6px 0;font-size:12.5px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">${html}</div>`;
+  const nuevos = est.nuevos.map(f => linea(`<span style="flex:1;min-width:220px"><b>Nuevo en el Paso 3:</b> ${esc(String(f.cantidad))} × ${esc(f.descripcion)} <span class="hint" style="margin:0">(${esc(f.etapa)})</span></span>${procesosP4Boton(`procesosP4Sync('agregar','${s(procesosP4Clave(f))}')`, '+ Agregar')}${procesosP4Boton(`procesosP4Sync('no_agregar','${s(procesosP4Clave(f))}')`, 'No va en la oferta')}`)).join('');
+  const cambios = est.cambios.map(c => { const k = s(procesosP4Clave(c.it)), editado = c.campos.some(x => x.editado);
+    return linea(`<span style="flex:1;min-width:220px"><b>Cambió en el Paso 3:</b> ${esc(corto(c.it.descripcion).slice(0, 90))}${c.campos.map(x => `<div style="margin-left:8px"><span class="hint" style="margin:0">${PROC_P4_NOMBRE[x.c]}:</span> <s style="color:var(--text2)">${esc(corto(x.antes))}</s> → ${esc(corto(x.ahora))}${x.editado ? `<div style="color:#b8860b">⚠ Vos lo habías cambiado a: ${esc(corto(c.it[x.c]))}</div>` : ''}</div>`).join('')}</span>${procesosP4Boton(`procesosP4Sync('actualizar','${k}')`, editado ? 'Usar lo del Paso 3' : '⟳ Actualizar')}${procesosP4Boton(`procesosP4Sync('dejar','${k}')`, editado ? 'Dejar lo mío' : 'Dejar como está')}`); }).join('');
+  const quitados = est.quitados.map(x => { const k = s(procesosP4Clave(x.it)); return linea(`<span style="flex:1;min-width:220px;color:var(--red)"><b>Ya no está en el Paso 3:</b> ${esc(x.it.descripcion)} <span class="hint" style="margin:0">(${esc(x.it.etapa)})</span></span>${procesosP4Boton(`procesosP4Sync('quitar','${k}')`, 'Quitar de la tabla')}${procesosP4Boton(`procesosP4Sync('manual','${k}')`, 'Mantener como fila mía')}`); }).join('');
+  const pausadas = [...new Set(est.pausados.map(x => x.etapa))];
+  const seguro = est.nuevos.length + est.cambios.filter(c => c.campos.some(x => !x.editado)).length;
+  return `<div class="card" style="margin:6px 0 10px;${est.total ? 'border:2px solid #b8860b' : ''}"><div class="card-label">🔄 Diferencias con el Paso 3${est.total ? ` (${est.total})` : ''}</div>
+    ${est.total ? `<p class="hint" style="margin:0 0 4px">La tabla no cambia sola: elegí qué traer. Tus precios se conservan.</p>${seguro > 1 ? `<div style="margin:4px 0">${procesosP4Boton("procesosP4Sync('seguro')", `⟳ Traer todo lo que no pisa tus cambios (${seguro})`, '', 'btn-primary')}</div>` : ''}${cambios}${nuevos}${quitados}` : ''}
+    ${pausadas.length ? `<div style="font-size:12.5px;color:#b8860b;margin-top:4px">⏸ ${pausadas.map(esc).join(', ')}: la etapa está sin guardar en el Paso 3, así que no se compara. Sus filas siguen en la tabla como estaban.</div>` : ''}
+    ${est.descartados.length ? `<div class="hint" style="margin:4px 0 0">${est.descartados.length} equipo(s) del Paso 3 quedaron fuera de la tabla porque lo elegiste. ${procesosP4Boton("procesosP4Sync('restaurar')", 'Volver a ofrecerlos')}</div>` : ''}</div>`;
+}
+function procesosStep4ItemsHtml(items) {
+  const p = procesosCurrentProyecto, pd = p.propuesta_data || {}, precios = pd.precios_grupo || {};
+  const est = procesosP4Estado(p, pd), alts = procesosAlternativasLista(p), multi = alts.length > 1;
+  const fila = it => {
+    const enGrupo = precios[procesosP4ClaveGrupo(it.alternativa, it.etapa)] !== undefined, total = (Number(it.cantidad) || 0) * (Number(it.precio_unitario) || 0);
+    const editado = it.origen && PROC_P4_CAMPOS.some(c => procesosP4Editado(it, c));
+    const marca = (campo, texto, titulo) => `<label style="margin:0;display:flex;gap:3px;align-items:center;font-size:11.5px;font-weight:400" title="${esc(titulo)}"><input type="checkbox" style="width:auto" ${it[campo] ? '' : 'checked'} onchange="procesosP4Marca('${it.id}','${campo}',!this.checked)" />${texto}</label>`;
+    return `<div style="border-top:1px solid var(--border);padding:6px 0;display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap">
+      <span style="display:flex;flex-direction:column;gap:2px">${procesosP4Boton(`procesosP4Mover('${it.id}',-1)`, '▲', 'Subir')}${procesosP4Boton(`procesosP4Mover('${it.id}',1)`, '▼', 'Bajar')}</span>
+      <textarea rows="${Math.min(5, Math.max(1, Math.ceil(String(it.descripcion || '').length / 55)))}" placeholder="Descripción" style="flex:1;min-width:230px;font-size:13px;padding:5px 8px;resize:vertical" onchange="procesosP4Campo('${it.id}','descripcion',this.value)">${esc(it.descripcion)}</textarea>
+      <input value="${esc(String(it.cantidad == null ? '' : it.cantidad))}" title="Cantidad" style="width:56px;font-size:13px;padding:5px 6px;text-align:right" onchange="procesosP4Campo('${it.id}','cantidad',this.value)" />
+      ${enGrupo ? '<span class="hint" style="margin:0;width:190px;text-align:center">precio por grupo</span>' : `<select style="width:auto;font-size:12px;padding:4px 6px" onchange="procesosP4Marca('${it.id}','incluido',this.value==='incluido')"><option value="item" ${it.incluido ? '' : 'selected'}>Con precio</option><option value="incluido" ${it.incluido ? 'selected' : ''}>Incluido</option></select>
+      ${it.incluido ? '<span class="hint" style="margin:0;width:104px;text-align:center">sin precio</span>' : `<input value="${it.precio_unitario != null ? esc(String(it.precio_unitario)) : ''}" placeholder="USD unit." title="Precio unitario (USD)" style="width:104px;font-size:13px;padding:5px 6px;text-align:right" onchange="procesosP4Campo('${it.id}','precio_unitario',this.value)" />`}`}
+      <span style="width:96px;font-size:12.5px;text-align:right;padding-top:6px">${enGrupo || it.incluido || it.sinPrecios ? '' : total ? procesosP4Dinero(total) : '—'}</span>
+      ${procesosP4Boton(`procesosP4Quitar('${it.id}')`, '✕', 'Sacar de la tabla')}
+      <div style="flex-basis:100%;display:flex;gap:12px;flex-wrap:wrap;margin-left:40px;align-items:center">${marca('sinSuministro', 'va en Suministro', 'Si lo destildás, no figura en la lista de suministro')}${marca('sinPrecios', 'va en Precios', 'Si lo destildás, no figura en la tabla de precios ni suma')}<span class="hint" style="margin:0;font-size:11.5px">${it.origen ? '📐 del Paso 3' + (editado ? ' · editado por vos' : '') : '✍ fila tuya'}</span></div></div>`;
+  };
+  const bloqueHtml = b => {
+    const k = procesosP4ClaveGrupo(b.alt, b.etapa), conGrupo = precios[k] !== undefined, id = b.items[0].id;
+    return `<div style="margin-top:10px;border:1px solid var(--border);border-radius:8px;padding:8px">
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">${procesosP4Boton(`procesosP4MoverGrupo('${id}',-1)`, '▲', 'Subir el grupo')}${procesosP4Boton(`procesosP4MoverGrupo('${id}',1)`, '▼', 'Bajar el grupo')}<input value="${esc(b.etapa || '')}" title="Título del grupo" style="flex:1;min-width:180px;font-weight:700;font-size:13px;padding:5px 8px" onchange="procesosP4RenombrarGrupo('${id}',this.value)" />
+        <label style="margin:0;display:flex;gap:4px;align-items:center;font-size:12px;font-weight:400"><input type="checkbox" style="width:auto" ${conGrupo ? 'checked' : ''} onchange="procesosP4PrecioGrupo('${id}',this.checked)" />Un solo precio para el grupo</label>
+        ${conGrupo ? `<input value="${esc(String(precios[k] == null ? '' : precios[k]))}" placeholder="USD" style="width:110px;font-size:13px;padding:5px 6px;text-align:right" onchange="procesosP4PrecioGrupoValor('${id}',this.value)" />` : ''}${procesosP4Boton(`procesosP4AgregarFila('${id}')`, '+ Fila', 'Agregar una fila a este grupo')}</div>
+      ${b.items.map(fila).join('')}</div>`;
+  };
+  const ids = multi ? alts.map(a => a.id) : [''];
+  const cuerpo = ids.map(alt => {
+    const propios = items.filter(it => !multi || (it.alternativa || '') === alt), a = alts.find(x => x.id === alt);
+    const sin = procesosP4SinPrecio(propios, precios);
+    return `${multi ? `<div class="card" style="margin:10px 0"><div class="card-label">${esc((a && a.etiqueta) || alt)}</div>` : ''}${procesosP4Bloques(propios).map(bloqueHtml).join('') || '<p class="hint">Todavía no hay filas.</p>'}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">${procesosP4Boton(`procesosP4AgregarGrupo('${alt}')`, '+ Agregar grupo o fila aparte')}<span style="flex:1"></span>${sin ? `<span style="font-size:12px;color:#b8860b">${sin} sin precio</span>` : ''}<b style="font-size:13.5px">Total${multi ? ' ' + esc((a && a.etiqueta) || alt) : ''}: USD ${procesosP4Dinero(procesosP4Total(propios, precios))}</b></div>${multi ? '</div>' : ''}`;
+  }).join('');
+  const huerfanas = multi ? items.filter(it => !alts.some(a => a.id === (it.alternativa || ''))) : [];
+  return procesosP4SyncHtml(p, pd, est) + cuerpo + (huerfanas.length ? `<div class="card" style="margin:10px 0;border-color:var(--red)"><div class="card-label">Filas sin alternativa</div>${procesosP4Bloques(huerfanas).map(bloqueHtml).join('')}</div>` : '');
+}
+
+// ── En el Word ──
+// Lista de suministro: lo que se ve en la tabla (sin lo destildado de "Suministro")
+const procesosP4Suministro = items => items.filter(it => !it.sinSuministro).map(it => ({ cantidad: it.cantidad, detalle: it.descripcion, etapa: it.etapa }));
+// Filas de la tabla de precios de una lista de ítems. Con un precio por grupo, el grupo lleva su título y su subtotal
+function procesosP4FilasComercialXml(items, preciosGrupo, contador) {
   const fmt = n => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const ids = [...new Set(items.map(it => it.alternativa || ''))];
-  let n = 0, xml = '';
+  const fila = (a, b, c, d, e) => '<w:tr>' + procesosPropuestaCeldaComercial(a, 755) + procesosPropuestaCeldaComercial(b, 1202) + procesosPropuestaCeldaComercial(c, 2861) + procesosPropuestaCeldaComercial(d, 2128) + procesosPropuestaCeldaComercial(e, 2268) + '</w:tr>';
+  const lista = items.filter(it => !it.sinPrecios), hayGrupos = lista.some(it => preciosGrupo && preciosGrupo[procesosP4ClaveGrupo(it.alternativa, it.etapa)] !== undefined);
+  let xml = '';
+  procesosP4Bloques(lista).forEach(b => {
+    const k = procesosP4ClaveGrupo(b.alt, b.etapa), precio = preciosGrupo ? preciosGrupo[k] : undefined, conGrupo = precio !== undefined;
+    if (hayGrupos) xml += fila('', '', String(b.etapa || '').toUpperCase(), '', '');
+    b.items.forEach(it => {
+      contador.n++;
+      const unit = Number(it.precio_unitario) || 0;
+      xml += fila(String(contador.n), String(it.cantidad == null ? '' : it.cantidad), it.descripcion, conGrupo ? '' : it.incluido ? 'Incluido' : unit ? fmt(unit) : '', conGrupo ? '' : it.incluido ? 'Incluido' : unit ? fmt((Number(it.cantidad) || 0) * unit) : '');
+    });
+    if (conGrupo) xml += fila('', '', 'Subtotal ' + (b.etapa || ''), '', Number(precio) > 0 ? fmt(Number(precio)) : '');
+  });
+  return xml;
+}
+
+// Filas de la tabla comercial del Word: por alternativa, su título, sus ítems y su total
+function procesosPropuestaFilasComercialAlternativas(items, preciosGrupo) {
+  const fmt = n => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const ids = [...new Set(items.filter(it => !it.sinPrecios).map(it => it.alternativa || ''))];
+  const contador = { n: 0 }; let xml = '';
   ids.forEach(id => {
     const grupo = items.filter(it => (it.alternativa || '') === id);
     const etiqueta = ((grupo[0] && grupo[0].alternativaEtiqueta) || 'Alternativa ' + id).toUpperCase();
     xml += '<w:tr>' + procesosPropuestaCeldaComercial('', 755) + procesosPropuestaCeldaComercial('', 1202) + procesosPropuestaCeldaComercial(etiqueta, 2861) + procesosPropuestaCeldaComercial('', 2128) + procesosPropuestaCeldaComercial('', 2268) + '</w:tr>';
-    let total = 0;
-    grupo.forEach(it => { n++; total += (Number(it.cantidad) || 0) * (Number(it.precio_unitario) || 0); xml += procesosPropuestaFilaComercial(Object.assign({ item: n }, it)); });
+    xml += procesosP4FilasComercialXml(grupo, preciosGrupo, contador);
+    const total = procesosP4Total(grupo, preciosGrupo);
     xml += '<w:tr>' + procesosPropuestaCeldaComercial('', 755) + procesosPropuestaCeldaComercial('', 1202) + procesosPropuestaCeldaComercial('TOTAL ' + etiqueta + ' (USD, más IVA)', 2861) + procesosPropuestaCeldaComercial('', 2128) + procesosPropuestaCeldaComercial(total ? fmt(total) : '', 2268) + '</w:tr>';
   });
   return xml;
