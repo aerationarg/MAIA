@@ -448,7 +448,7 @@
     <div class="login-card">
       <div class="login-logo">
         <img src="icons/logo-aeration.png" alt="Aeration Argentina" />
-        <h1>MAIA <span id="maia-build-label">v.10</span></h1>
+        <h1>MAIA <span id="maia-build-label">v.0</span></h1>
         <p>Manejo de Aeration con IA</p>
       </div>
       <div id="login-error" class="login-error" style="display:none"></div>
@@ -505,7 +505,7 @@
       <img src="icons/logo-aeration.png" alt="Aeration" class="sidebar-logo" id="sidebar-logo-img" />
       <div class="sidebar-header-row">
         <div class="sidebar-header-text">
-          <h1>MAIA <span id="maia-build-label">v.10</span></h1>
+          <h1>MAIA <span id="maia-build-label">v.0</span></h1>
           <p>Manejo de Aeration con IA</p>
         </div>
         <button class="sidebar-toggle desktop-only" onclick="toggleSidebar()" title="Colapsar/expandir"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>
@@ -17194,13 +17194,14 @@ function procesosCatFuenteTxt(modelo, fuente) {
     const e = u.docs.find(d => d.nombre === dicho) || u.docs[0], extra = [procesosCatQuien(e), u.docs.length > 1 ? `y en ${u.docs.length - 1} más` : '', e.cortado ? 'transcripción cortada' : ''].filter(Boolean).join(' · ');
     return { nivel: u.nivel, entrada: e, docs: u.docs, txt: (u.nivel === 'exacto' ? '📚 El modelo figura en ' : '📚 Solo parte del nombre figura en ') + `"${e.nombre}"${extra ? ' (' + extra + ')' : ''}${u.nivel === 'parcial' ? ': verificá que sea ese modelo exacto' : ''}.` };
   }
+  if (fuente && fuente.mano && fuente.modelo === modelo) return { nivel: null, manual: true, docs: [], txt: '✍ Modelo cargado a mano, sin catálogo.' };
   const cortados = c.entradas.some(e => e.cortado);
   return { nivel: null, docs: [], txt: !u.hayCatalogos ? '⚠ No hay catálogos procesados para verificar este modelo.' : dicho ? `⚠ La IA dijo que salió de "${dicho}", pero no encuentro ese modelo en su texto: verificalo.` : `⚠ Este modelo no figura en el texto de ningún catálogo cargado: verificalo${cortados ? ' (hay transcripciones cortadas: puede estar en la parte que falta)' : ''}.` };
 }
 function procesosCatFuenteHtml(p, etapa, q) {
   const f = procesosCatFuenteTxt(q.modelo, q.fuente); if (!f) return '';
   const s = procesosP3Attr(etapa);
-  return `<div style="width:100%;font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-left:62px;color:${f.nivel === 'exacto' ? 'var(--text2)' : '#b8860b'}"><span>${esc(f.txt)}</span>${f.entrada && f.entrada.url ? `<a href="${esc(f.entrada.url)}" target="_blank" rel="noopener" style="font-size:12px">Abrir ↗</a>` : ''}${f.entrada ? procesosP3Boton(`procesosCatVer('${s}','${procesosP3Attr(f.entrada.nombre)}')`, 'Ver catálogo') + procesosP3Boton(`procesosCatDatosAlCalculo('${s}','${q.id}')`, '↩ Datos al cálculo', 'Busca en el catálogo los datos de este modelo que usa la planilla y los deja como propuesta en el Paso 2') : ''}</div>`;
+  return `<div style="width:100%;font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-left:62px;color:${f.nivel === 'exacto' || f.manual ? 'var(--text2)' : '#b8860b'}"><span>${esc(f.txt)}</span>${f.entrada && f.entrada.url ? `<a href="${esc(f.entrada.url)}" target="_blank" rel="noopener" style="font-size:12px">Abrir ↗</a>` : ''}${f.entrada ? procesosP3Boton(`procesosCatVer('${s}','${procesosP3Attr(f.entrada.nombre)}')`, 'Ver catálogo') + procesosP3Boton(`procesosCatDatosAlCalculo('${s}','${q.id}')`, '↩ Datos al cálculo', 'Busca en el catálogo los datos de este modelo que usa la planilla y los deja como propuesta en el Paso 2') : ''}</div>`;
 }
 async function procesosCatVer(etapa, nombre) {
   const c = procesosCatEstado(); c.abierto[etapa] = true; c.filtro = nombre;
@@ -17823,20 +17824,44 @@ async function procesosP3Entregar(p, etapa, items, extra) {
 function procesosP3PropuestaTildar(etapa, pid, v) { procesosP3MutarYDibujar(etapa, e => { if (e.propuesta) e.propuesta = Object.assign({}, e.propuesta, { items: e.propuesta.items.map(i => i.pid === pid ? Object.assign({}, i, { incluir: !!v }) : i) }); }); }
 function procesosP3PropuestaAplicar(etapa) { procesosP3MutarYDibujar(etapa, e => { if (!e.propuesta) return; procesosP3AplicarItems(e, e.propuesta.items.filter(i => i.incluir)); e.propuesta = null; }); }
 function procesosP3PropuestaDescartar(etapa) { if (confirm('¿Descartar la propuesta? La lista queda como está.')) procesosP3MutarYDibujar(etapa, e => { e.propuesta = null; }); }
-// Acciones de un chat (agregar / editar / eliminar) convertidas en ítems de propuesta
-function procesosP3ItemsDeAcciones(e, acciones, permitidos, etapa) {
+// ¿El usuario nombró ese equipo? Hasta dos palabras tienen que estar todas; con más, dos de cada tres
+function procesosP3Nombrado(nombre, texto) {
+  const palabras = procesosP3Nombre(nombre).split(' ').filter(w => w.length > 3), dicho = ' ' + procesosP3Nombre(texto) + ' ';
+  if (!palabras.length) return dicho.includes(' ' + procesosP3Nombre(nombre) + ' ');
+  const hay = palabras.filter(w => dicho.includes(' ' + w + ' ')).length;
+  return hay >= (palabras.length <= 2 ? palabras.length : Math.ceil(palabras.length * 2 / 3));
+}
+// Lo que cuenta como pedido: el mensaje y, si solo está confirmando ("sí, dale"), también lo que la IA le había preguntado
+const procesosP3Pedido = (msg, anterior) => /^(si|dale|ok|okey|agregalo|agregala|sumalo|sumala|correcto|confirmo|de una|perfecto)\b/.test(procesosNormTxt(msg)) ? msg + '\n' + (anterior || '') : String(msg || '');
+const PROC_P3_FUERA_PEDIDO = 'Fuera de la lista de la empresa (lo pediste por su nombre).';
+const PROC_P3_FUERA_SIN_PEDIR = 'No está en la lista de la empresa para esta etapa y no vi que lo pidieras por su nombre: tildalo solo si lo querés.';
+function procesosP3NoAgregadosTxt(nombres, perdidas) {
+  const t = [];
+  if (nombres.length) t.push(`⚠ No agregué: ${nombres.map(n => '"' + n + '"').join(', ')} (no está en la lista de la empresa para la etapa y no vi que lo pidieras por su nombre). Si lo querés, pedilo por su nombre o cargalo con "+ Agregar equipo".`);
+  if (perdidas) t.push(`⚠ ${perdidas === 1 ? 'Un cambio no se pudo hacer' : perdidas + ' cambios no se pudieron hacer'}: no encontré el equipo o la etapa a la que se refería.`);
+  return t.join('\n');
+}
+// Acciones de un chat (agregar / editar / eliminar) convertidas en ítems de propuesta. op: { pedido: lo que escribió el usuario, perdidas: n }
+function procesosP3ItemsDeAcciones(e, acciones, permitidos, etapa, op) {
+  op = op || {};
   const pend = ((e.propuesta && e.propuesta.items) || []).filter(i => i.k === 'agregar'), items = [];
   (acciones || []).forEach(a => {
     if (!a) return;
     if (a.tipo === 'agregar' && a.equipo && a.equipo.tipo) {
-      if (permitidos && !permitidos.has(String(a.equipo.tipo).trim().toLowerCase())) { console.warn(`Chat de equipos: se descartó "${a.equipo.tipo}" propuesto fuera de la lista configurada para "${etapa}".`); return; }
-      items.push(procesosP3Item({ k: 'agregar', fila: Object.assign({ id: procesosNuevoId(), tipo: '', cantidad: 1, especificacion: '', modelo: '', justificacion: '' }, procesosP3Limpio(a.equipo)) }));
+      const item = procesosP3Item({ k: 'agregar', fila: Object.assign({ id: procesosNuevoId(), tipo: '', cantidad: 1, especificacion: '', modelo: '', justificacion: '' }, procesosP3Limpio(a.equipo)) });
+      const fuera = permitidos && !permitidos.has(String(a.equipo.tipo).trim().toLowerCase()) && ![...permitidos].some(x => procesosP3Nombre(x) === procesosP3Nombre(a.equipo.tipo));
+      if (fuera) {
+        item.fila.ofrecerPlantilla = true;
+        if (procesosP3Nombrado(item.fila.tipo, op.pedido)) item.marca = PROC_P3_FUERA_PEDIDO;
+        else Object.assign(item, { noPedido: true, incluir: false, avisos: [PROC_P3_FUERA_SIN_PEDIR] });
+      }
+      items.push(item);
       return;
     }
     if ((a.tipo !== 'editar' && a.tipo !== 'eliminar') || (!a.id && !String(a.equipoTipo || '').trim())) return;
     const fila = e.equipos.find(q => a.id ? q.id === a.id : String(q.tipo || '').trim().toLowerCase() === String(a.equipoTipo || '').trim().toLowerCase());
     const propuesta = !fila && pend.find(i => a.id ? i.fila.id === a.id : String(i.fila.tipo || '').trim().toLowerCase() === String(a.equipoTipo || '').trim().toLowerCase());
-    const filaId = fila ? fila.id : propuesta ? propuesta.fila.id : null; if (!filaId) return;
+    const filaId = fila ? fila.id : propuesta ? propuesta.fila.id : null; if (!filaId) { op.perdidas = (op.perdidas || 0) + 1; return; }
     if (a.tipo === 'eliminar') items.push(procesosP3Item({ k: 'quitar', filaId, nombre: (fila || propuesta.fila).tipo }));
     else { const c = procesosP3Limpio(a.cambios); if (Object.keys(c).length) items.push(procesosP3Item({ k: 'editar', filaId, cambios: c, nombre: (fila || propuesta.fila).tipo })); }
   });
@@ -17844,15 +17869,17 @@ function procesosP3ItemsDeAcciones(e, acciones, permitidos, etapa) {
   return items;
 }
 // Chat general del proyecto en modo "Consultame antes": los cambios de equipos quedan como propuesta en cada etapa
-function procesosP3ProponerDesdeChatGeneral(p, acciones) {
+function procesosP3ProponerDesdeChatGeneral(p, acciones, op) {
+  op = op || {};
   if (!acciones || !acciones.length) return null;
   const base = (p.equipos_data && p.equipos_data.etapas) || {}, ed = Object.assign({}, p.equipos_data); ed.etapas = Object.assign({}, base);
   let n = 0; const etapas = new Set();
   const validas = new Set(procesosStep3EtapasConfirmadas(p).concat(Object.keys(base)));
+  op.perdidas = (op.perdidas || 0) + acciones.filter(a => a && !validas.has(a.etapa)).length;
   [...new Set(acciones.map(a => a && a.etapa).filter(x => validas.has(x)))].forEach(nombre => {
     const e = procesosP3Etapa(p, nombre), pm = procesosEquiposPlantillaDeEtapa(nombre);
     const permitidos = pm ? new Set(pm.equipos.map(x => x.tipo_equipo.trim().toLowerCase())) : null;
-    const items = procesosP3ItemsDeAcciones(e, acciones.filter(a => a.etapa === nombre), permitidos, nombre);
+    const items = procesosP3ItemsDeAcciones(e, acciones.filter(a => a.etapa === nombre), permitidos, nombre, op);
     if (!items.length) return;
     n += items.length; etapas.add(nombre);
     ed.etapas[nombre] = Object.assign({}, e, { propuesta: { items: procesosP3SumarItems(e.propuesta && e.propuesta.items, items), nota: 'Pedido desde el chat general.' } });
@@ -18009,12 +18036,13 @@ function procesosP3FilaExtraHtml(p, etapa, q, est) {
     : a.t === 'vinculo' ? res('usar_p2', '⟳ Usar los datos del Paso 2', 'Reemplaza los caudales y presiones que habías escrito; lo demás queda') + res('aceptar', 'Dejar lo mío')
     : a.t === 'ya_no_va' ? res('quitar', 'Quitar de la lista') + res('desvincular', 'Mantener acá', 'Queda como un equipo cargado a mano') : a.t === 'se_movio' ? res('mover', `Mover a ${esc(a.a)}`) + res('desvincular', 'Dejar acá sin vincular') : a.t === 'modelo' ? res('modelo_ok', '✓ El modelo sigue sirviendo') : a.t === 'no_va' ? res('quitar', 'Quitar de la lista') : '';
   const pm = procesosEquiposPlantillaDeEtapa(etapa);
-  const sinNombre = q.p2 && !q.nombreLibreOk && pm && pm.equipos.length && !pm.equipos.some(z => procesosP3Nombre(z.tipo_equipo) === procesosP3Nombre(q.tipo));
-  if (!av.length && !q.p2) return '';
+  const conLista = !!(pm && pm.equipos.length), fueraDeLista = !!String(q.tipo || '').trim() && !(conLista && pm.equipos.some(z => procesosP3Nombre(z.tipo_equipo) === procesosP3Nombre(q.tipo)));
+  const sinNombre = !!_procesosEquiposPlantillaCache && fueraDeLista && !q.nombreLibreOk && (q.ofrecerPlantilla || (q.p2 && conLista));
+  if (!av.length && !q.p2 && !sinNombre) return '';
   return `<div style="width:100%;font-size:12px;display:flex;flex-direction:column;gap:3px;margin-left:62px">
     ${q.p2 ? `<span style="color:var(--text2)">📐 ${q.p2.clave.startsWith('g:') ? 'Grupo compartido del Paso 2 · alimenta ' + esc(q.p2.foto.alimenta) : 'Viene del Paso 2'}</span>` : ''}
     ${av.map(a => `<span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:${a.t === 'manual' ? 'var(--text2)' : a.t === 'modelo' ? '#b8860b' : 'var(--red)'}">${a.t === 'manual' ? 'ℹ' : '⚠'} ${esc(a.txt)} ${botones(a)}</span>`).join('')}
-    ${sinNombre ? `<span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:#b8860b">❓ Ese nombre no está en la lista de la empresa para esta etapa. ¿Es alguno de estos? <select style="width:auto;font-size:12px;padding:2px 6px" onchange="procesosP3UsarNombre('${s}','${id}',this.value)"><option value="">— elegir —</option>${pm.equipos.map(z => `<option value="${esc(z.tipo_equipo)}">${esc(z.tipo_equipo)}</option>`).join('')}</select> ${procesosP3Boton(`procesosP3NombreOk('${s}','${id}')`, 'Está bien así')}</span>` : ''}</div>`;
+    ${sinNombre ? `<span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;color:var(--text2)">❓ ${conLista ? `No está en la lista de la empresa para esta etapa. ¿Es alguno de estos? <select style="width:auto;font-size:12px;padding:2px 6px" onchange="procesosP3UsarNombre('${s}','${id}',this.value)"><option value="">— elegir —</option>${pm.equipos.map(z => `<option value="${esc(z.tipo_equipo)}">${esc(z.tipo_equipo)}</option>`).join('')}</select>` : 'Esta etapa no tiene lista de equipos de la empresa.'} ${procesosP3Boton(`procesosP3NombreOk('${s}','${id}')`, 'Solo en este proyecto')} ${procesosP3Boton(`procesosP3SumarAPlantilla('${s}','${id}')`, '+ Sumarlo a la lista de la empresa', 'Queda disponible para todos los proyectos')}</span>` : ''}</div>`;
 }
 function procesosP3DelPaso2Html(p, etapa, est) {
   if (!est.hay) return '';
@@ -18044,7 +18072,7 @@ function procesosP3PropuestaHtml(p, etapa) {
     else if (!q) cuerpo = `<span class="hint" style="margin:0">${esc(i.nombre || '')}: ese equipo ya no está en la lista (no se aplica).</span>`;
     else if (i.k === 'quitar') cuerpo = `<b>− Quitar ${esc(String(q.cantidad))} × ${esc(q.tipo)}</b>`;
     else cuerpo = `<b>✎ ${esc(q.tipo)}</b>${Object.entries(i.cambios).map(([k, v]) => `<div style="margin:0"><span class="hint" style="margin:0">${nombresCampo[k] || k}:</span> <s style="color:var(--text2)">${esc(String(q[k] == null || q[k] === '' ? '(vacío)' : q[k]))}</s> → ${esc(String(v === '' ? '(vacío)' : v))}</div>`).join('')}${fuenteDe(i.cambios.modelo, i.fuente)}`;
-    return `<label style="display:flex;gap:8px;align-items:flex-start;border-top:1px solid var(--border);padding:7px 0;margin:0;font-size:12.5px;font-weight:400"><input type="checkbox" style="width:auto;margin-top:2px" ${i.incluir ? 'checked' : ''} onchange="procesosP3PropuestaTildar('${s}','${i.pid}',this.checked)" /><span style="flex:1">${cuerpo}${avisos.map(a => `<div style="color:#b8860b">⚠ ${esc(a)}</div>`).join('')}</span></label>`;
+    return `<label style="display:flex;gap:8px;align-items:flex-start;border-top:1px solid var(--border);padding:7px 0;margin:0;font-size:12.5px;font-weight:400"><input type="checkbox" style="width:auto;margin-top:2px" ${i.incluir ? 'checked' : ''} onchange="procesosP3PropuestaTildar('${s}','${i.pid}',this.checked)" /><span style="flex:1">${cuerpo}${i.marca ? `<div style="color:var(--blue)">ℹ ${esc(i.marca)}</div>` : ''}${avisos.map(a => `<div style="color:#b8860b">⚠ ${esc(a)}</div>`).join('')}</span></label>`;
   };
   const n = e.propuesta.items.filter(i => i.incluir).length;
   return `<div class="card" style="margin:8px 0;border:2px solid var(--blue)"><div class="card-label">✨ Propuesta sin aplicar (${e.propuesta.items.length})</div>
@@ -18115,7 +18143,8 @@ function procesosStep2AuxiliaresDe(p, nombreEtapa) {
 // los ids internos de cada equipo. Devuelve el nuevo equipos_data si hubo
 // algún cambio real, o null si no se tocó nada (etapas/equipos no
 // encontrados, o "acciones_equipos" vacío).
-function procesosAplicarAccionesEquiposChat(p, acciones) {
+function procesosAplicarAccionesEquiposChat(p, acciones, op) {
+  const info = op || {}; info.noAgregados = []; info.perdidas = 0;   // lo que no se pudo hacer se le informa a quien llama
   if (!acciones || !acciones.length) return null;
   const edBase = (p.equipos_data && p.equipos_data.etapas) || {};
   const ed = Object.assign({}, p.equipos_data);
@@ -18126,17 +18155,15 @@ function procesosAplicarAccionesEquiposChat(p, acciones) {
     try {
       const nombreEtapa = a.etapa;
       const prevEtapa = nombreEtapa && ed.etapas[nombreEtapa];
-      if (!prevEtapa) return; // etapa inexistente para este proyecto — se ignora esta acción puntual
+      if (!prevEtapa) { info.perdidas++; return; } // etapa inexistente para este proyecto — se ignora esta acción puntual y se avisa
       const e = Object.assign({}, prevEtapa);
       e.equipos = (e.equipos || []).slice();
       if (a.tipo === 'agregar' && a.equipo && a.equipo.tipo) {
         const plantillaMatch = procesosEquiposPlantillaDeEtapa(nombreEtapa);
         const permitidos = plantillaMatch ? new Set(plantillaMatch.equipos.map(x => x.tipo_equipo.trim().toLowerCase())) : null;
-        if (permitidos && !permitidos.has(String(a.equipo.tipo).trim().toLowerCase())) {
-          console.warn(`Chat general: se descartó "${a.equipo.tipo}" propuesto fuera de la lista configurada para "${nombreEtapa}".`);
-          return;
-        }
-        e.equipos.push({ id: procesosNuevoId(), tipo: a.equipo.tipo || '', cantidad: a.equipo.cantidad != null ? Number(a.equipo.cantidad) : 1, especificacion: a.equipo.especificacion || '', modelo: a.equipo.modelo || '', justificacion: a.equipo.justificacion || '' });
+        const fuera = !!permitidos && !permitidos.has(String(a.equipo.tipo).trim().toLowerCase()) && ![...permitidos].some(x => procesosP3Nombre(x) === procesosP3Nombre(a.equipo.tipo));
+        if (fuera && !procesosP3Nombrado(a.equipo.tipo, info.pedido || '')) { info.noAgregados.push(String(a.equipo.tipo)); return; }
+        e.equipos.push({ id: procesosNuevoId(), ofrecerPlantilla: fuera, tipo: a.equipo.tipo || '', cantidad: a.equipo.cantidad != null ? Number(a.equipo.cantidad) : 1, especificacion: a.equipo.especificacion || '', modelo: a.equipo.modelo || '', justificacion: a.equipo.justificacion || '' });
         cambios = true;
       } else if (a.tipo === 'editar' && a.equipoTipo && a.cambios) {
         const n = String(a.equipoTipo).trim().toLowerCase();
@@ -18146,12 +18173,12 @@ function procesosAplicarAccionesEquiposChat(p, acciones) {
           tocado = true;
           return Object.assign({}, eq, procesosP3Limpio(a.cambios));
         });
-        if (tocado) cambios = true;
+        if (tocado) cambios = true; else info.perdidas++;
       } else if (a.tipo === 'eliminar' && a.equipoTipo) {
         const n = String(a.equipoTipo).trim().toLowerCase();
         const antes = e.equipos.length;
         e.equipos = e.equipos.filter(eq => (eq.tipo || '').trim().toLowerCase() !== n);
-        if (e.equipos.length !== antes) cambios = true;
+        if (e.equipos.length !== antes) cambios = true; else info.perdidas++;
       } else {
         return;
       }
@@ -18171,7 +18198,7 @@ function procesosAplicarAccionesEquiposChat(p, acciones) {
 // tiene que mandar al documento final nada que no se haya revisado.
 function procesosResumenEquipos(p, incluirNoConfirmadas) {
   const ed = (p.equipos_data && p.equipos_data.etapas) || {};
-  const etapas = procesosStep3EtapasConfirmadas(p).filter(n => (ed[n]?.confirmada || incluirNoConfirmadas) && (ed[n].equipos || []).length);
+  const etapas = procesosStep3EtapasConfirmadas(p).filter(n => (ed[n]?.confirmada || incluirNoConfirmadas) && (ed[n]?.equipos || []).length);   // (una etapa puede no tener nada cargado todavía)
   if (!etapas.length) return '';
   return etapas.map(nombre => {
     const eqs = ed[nombre].equipos.map(e => `  - ${e.cantidad || 1}x ${e.tipo || '(sin tipo)'}${e.especificacion ? ' — ' + e.especificacion : ''}${e.modelo ? ' — Modelo: ' + e.modelo : ''}${e.justificacion ? ' [' + e.justificacion + ']' : ''}`).join('\n');
@@ -23158,19 +23185,27 @@ function procesosStep3SetEquipoCampo(nombreEtapa, equipoId, campo, valor) {
   const ed = Object.assign({}, p.equipos_data);
   ed.etapas = Object.assign({}, ed.etapas);
   const e = Object.assign({ equipos: [], chat: [], confirmada: false }, ed.etapas[nombreEtapa]);
-  e.equipos = (e.equipos || []).map(eq => eq.id === equipoId ? Object.assign({}, eq, { [campo]: campo === 'cantidad' ? (valor === '' ? '' : Number(valor)) : valor }) : eq);
+  e.equipos = (e.equipos || []).map(eq => eq.id === equipoId ? Object.assign({}, eq, { [campo]: campo === 'cantidad' ? (valor === '' ? '' : Number(valor)) : valor, aMano: true },
+    campo === 'modelo' ? { fuente: { modelo: valor, mano: true } } : {}, campo === 'tipo' ? { ofrecerPlantilla: !!String(valor).trim(), nombreLibreOk: false } : {}) : eq);
   e.confirmada = false;
   ed.etapas[nombreEtapa] = e;
   procesosSaveProyecto({ equipos_data: ed }, p);
   renderProcesosStepContent();
-  // Carga manual: texto libre, pero automáticamente se refleja en "Plantilla
-  // de equipos por etapa" (Cfg Procesos IA) — si la etapa todavía no está
-  // configurada, se crea con el nombre real de esta etapa; si el equipo
-  // todavía no está en esa etapa, se agrega ahí y se pide completar
-  // cantidad sugerida y descripción para dejarlo bien cargado.
-  if (campo === 'tipo' && valor.trim()) procesosStep3SincronizarEquipoAPlantilla(nombreEtapa, valor.trim());
+  // Carga manual: texto libre. Si el equipo no está en la lista de la empresa para la etapa, la fila ofrece dejarlo solo en este
+  // proyecto o sumarlo a esa lista (ver procesosP3SumarAPlantilla): nunca se suma solo.
 }
-async function procesosStep3SincronizarEquipoAPlantilla(nombreEtapa, valor) {
+// El usuario eligió sumarlo a "Plantilla de equipos por etapa" (la usan todos los proyectos). Cancelar en cualquier ventana no suma nada.
+async function procesosP3SumarAPlantilla(nombreEtapa, equipoId) {
+  const q = procesosP3Etapa(procesosCurrentProyecto, nombreEtapa).equipos.find(x => x.id === equipoId), valor = String((q && q.tipo) || '').trim(); if (!valor) return;
+  await procesosEquiposPlantillaCargar();
+  const match = procesosEquiposPlantillaDeEtapa(nombreEtapa), donde = match ? match.etapa.nombre : nombreEtapa;
+  const cantidad = prompt(`"${valor}" se va a sumar a la lista de la empresa para "${donde}" (la usan todos los proyectos).\n\nCantidad sugerida, ej. "2 — 1 en uso + 1 en back-up" (podés dejarla vacía). Cancelar no suma nada.`, ''); if (cantidad === null) return;
+  const descripcion = prompt(`Descripción de "${valor}": características, capacidad, material, etc. (podés dejarla vacía). Cancelar no suma nada.`, ''); if (descripcion === null) return;
+  try { await procesosStep3SincronizarEquipoAPlantilla(nombreEtapa, valor, cantidad, descripcion); }
+  catch (e) { alert('No se pudo sumar a la lista de la empresa: ' + e.message); return; }
+  await procesosP3MutarYDibujar(nombreEtapa, e => { e.equipos = e.equipos.map(x => x.id === equipoId ? Object.assign({}, x, { ofrecerPlantilla: false, nombreLibreOk: true }) : x); });
+}
+async function procesosStep3SincronizarEquipoAPlantilla(nombreEtapa, valor, cantidad, descripcion) {
   await procesosEquiposPlantillaCargar();
   let match = procesosEquiposPlantillaDeEtapa(nombreEtapa);
   const session = JSON.parse(localStorage.getItem('daia_session')||'null');
@@ -23183,19 +23218,18 @@ async function procesosStep3SincronizarEquipoAPlantilla(nombreEtapa, valor) {
       body: JSON.stringify({ empresa: currentEmpresa, nombre: nombreEtapa, orden })
     });
     const data = await res.json().catch(()=>null);
-    if (!res.ok || !data || !data.length) { console.warn('No se pudo crear la etapa en la plantilla de equipos.'); return; }
+    if (!res.ok || !data || !data.length) throw new Error('no se pudo crear la etapa en la lista de la empresa.');
     await procesosEquiposPlantillaCargar(true);
     match = { etapa: data[0], equipos: [] };
   }
   const yaExiste = match.equipos.some(eq => eq.tipo_equipo.trim().toLowerCase() === valor.toLowerCase());
   if (yaExiste) return;
-  const cantidad = prompt(`Cantidad sugerida para "${valor}" en la plantilla de "${match.etapa.nombre}" (ej. "2 — 1 en uso + 1 en back-up"):`) || '';
-  const descripcion = prompt(`Descripción de "${valor}" (características, capacidad, material, etc.):`) || '';
   const orden = match.equipos.length;
-  await supaFetch('/rest/v1/procesos_equipos_plantilla', {
+  const alta = await supaFetch('/rest/v1/procesos_equipos_plantilla', {
     method:'POST', headers:{Authorization:'Bearer '+session.token},
-    body: JSON.stringify({ empresa: currentEmpresa, etapa_id: match.etapa.id, tipo_equipo: valor, cantidad_sugerida: cantidad, caracteristicas: descripcion, orden })
+    body: JSON.stringify({ empresa: currentEmpresa, etapa_id: match.etapa.id, tipo_equipo: valor, cantidad_sugerida: cantidad || '', caracteristicas: descripcion || '', orden })
   });
+  if (!alta.ok) throw new Error('la base no lo dejó guardar.');
   await procesosEquiposPlantillaCargar(true);
   if (procesosCurrentProyecto) renderProcesosStepContent();
 }
@@ -23205,7 +23239,7 @@ function procesosStep3AgregarEquipo(nombreEtapa) {
   const ed = Object.assign({}, p.equipos_data);
   ed.etapas = Object.assign({}, ed.etapas);
   const e = Object.assign({ equipos: [], chat: [], confirmada: false }, ed.etapas[nombreEtapa]);
-  e.equipos = (e.equipos || []).concat([{ id: procesosNuevoId(), tipo: '', cantidad: 1, especificacion: '', modelo: '', justificacion: '' }]);
+  e.equipos = (e.equipos || []).concat([{ id: procesosNuevoId(), tipo: '', cantidad: 1, especificacion: '', modelo: '', justificacion: '', aMano: true }]);
   e.confirmada = false;
   ed.etapas[nombreEtapa] = e;
   procesosSaveProyecto({ equipos_data: ed }, p);
@@ -23512,7 +23546,7 @@ async function procesosStep3SugerirEquipos(nombreEtapa) {
   }
   const ed0 = (p.equipos_data && p.equipos_data.etapas) || {};
   const yaTiene = (ed0[nombreEtapa]?.equipos || []).length > 0;
-  if (yaTiene && !confirm(procesosModoConsulta(p) ? `Ya hay equipos cargados para "${nombreEtapa}". La IA va a proponer una lista nueva para reemplazarlos: la vas a ver antes de aplicar. ¿Seguir?` : `Ya hay equipos cargados para "${nombreEtapa}". ¿Reemplazarlos con una nueva sugerencia de la IA?`)) return;
+  if (yaTiene && !confirm(procesosModoConsulta(p) ? `Ya hay equipos cargados para "${nombreEtapa}". La IA va a proponer una lista nueva: la vas a ver antes de aplicar, y lo que cargaste o editaste a mano viene sin tildar para quitar. ¿Seguir?` : `Ya hay equipos cargados para "${nombreEtapa}". ¿Reemplazarlos con una nueva sugerencia de la IA? Lo que cargaste o editaste a mano se mantiene.`)) return;
   try {
     delete _procesosStep3MatchInfo[nombreEtapa];
     await procesosStep3SugerirEquiposCore(nombreEtapa);
@@ -23651,12 +23685,18 @@ async function procesosP3GuardarSugerencia(p, nombreEtapa, nuevos) {
   // lo que el Paso 2 dice que no va, o que es compartido y se lista en otra etapa, no entra aunque la IA lo proponga
   const x = procesosP2Estado(p).porEtapa[nombreEtapa], notas = [];
   if (x && (x.noVa.length || x.enOtra.length)) nuevos = nuevos.filter(q => { const r = procesosP3Repetido(q.tipo, [], x); if (r && r.igual) { notas.push(`No sumé "${q.tipo}": ${r.txt}.`); return false; } return true; });
-  const actuales = procesosP3Etapa(p, nombreEtapa).equipos;
+  const actuales = procesosP3Etapa(p, nombreEtapa).equipos, manuales = actuales.filter(q => q.aMano && String(q.tipo || '').trim());
+  const yaCargado = f => manuales.find(q => procesosP3Nombre(q.tipo) === procesosP3Nombre(f.tipo));
   if (!procesosModoConsulta(p)) {
-    await procesosP3Mutar(p, nombreEtapa, e => { e.equipos = nuevos; e.confirmada = false; e.propuesta = null; e.nota = notas.join('\n'); });
+    nuevos = nuevos.filter(f => { const m = yaCargado(f); if (m) notas.push(`No sumé "${f.tipo}": ya lo tenés cargado a mano.`); return !m; });
+    if (manuales.length) notas.push(`Se mantuvieron ${manuales.length} equipo(s) cargados o editados a mano.`);
+    await procesosP3Mutar(p, nombreEtapa, e => { e.equipos = manuales.concat(nuevos); e.confirmada = false; e.propuesta = null; e.nota = notas.join('\n'); });
     return;
   }
-  const items = actuales.map(q => procesosP3Item({ k: 'quitar', filaId: q.id, nombre: q.tipo })).concat(nuevos.map(f => { const r = x && procesosP3Repetido(f.tipo, [], x); return procesosP3Item({ k: 'agregar', fila: f, avisos: r ? [r.txt] : [], incluir: !r }); }));
+  const items = actuales.map(q => procesosP3Item(Object.assign({ k: 'quitar', filaId: q.id, nombre: q.tipo }, manuales.includes(q) ? { avisos: ['Lo cargaste o lo editaste a mano.'], incluir: false } : {}))).concat(nuevos.map(f => {
+    const m = yaCargado(f), r = m ? { txt: `Ya tenés "${m.tipo}" cargado a mano: si tildás este, queda repetido.` } : x && procesosP3Repetido(f.tipo, [], x);
+    return procesosP3Item({ k: 'agregar', fila: f, avisos: r ? [r.txt] : [], incluir: !r });
+  }));
   await procesosCatListos();
   const separados = procesosP3SepararModelos(items);
   await procesosP3Mutar(p, nombreEtapa, e => { e.propuesta = { items: separados, nota: [actuales.length ? 'Lista nueva para reemplazar la actual.' : 'Lista sugerida.', ...notas].join('\n') }; });
@@ -23828,6 +23868,7 @@ async function procesosStep3ChatSend(nombreEtapa, msgDirecto) {
     const consulta = procesosModoConsulta(p);
     const extraChatTxt = (procesosP2Listo(p) ? procesosEquiposPaso2Txt(p, nombreEtapa) : '')
       + ((ePrev.equipos || []).some(e => e.p2) ? '\nLos equipos marcados [DEL PASO 2] los definió el diseñador: no cambies su cantidad, sus caudales ni sus presiones, ni los elimines, salvo que te lo pida expresamente.\n' : '')
+      + (plantillaMatch && plantillaMatch.equipos.length ? '\nEXCEPCIÓN A LA LISTA CERRADA: si el usuario te pide expresamente agregar un equipo que no está en la lista, agregalo con el nombre que usó y aclará en "reply" que está fuera de la lista de la empresa. Nunca lo hagas por iniciativa propia.\n' : '')
       + (consulta ? '\nMODO CONSULTA: tus "acciones" NO se aplican solas, el diseñador las ve como propuesta y decide. Proponé solo lo que pidió. Si el pedido es ambiguo o hay más de una forma razonable de resolverlo, preguntá en "reply" y devolvé "acciones":[]. En "reply" no digas que ya hiciste el cambio.\n' : '');
     const prompt = procesosPromptFill(templateStep3Chat, { nombreEtapa, valoresEtapa: valoresEtapa || '(sin valores)', requerimientosTxt: procesosRequerimientosDisenoTxt(procesosCurrentProyecto, 'equipos'), marcasTxt: procesosMarcasEquiposTxt(procesosCurrentProyecto), listado, historialTxt, equiposDocTxt, archivosProyectoTxt, plantillaChatTxt, reglasChatTxt, chatGeneralTxt, msg }) + extraChatTxt;
     const resp = await procesosIAFetch('https://api.anthropic.com/v1/messages', {
@@ -23851,14 +23892,17 @@ async function procesosStep3ChatSend(nombreEtapa, msgDirecto) {
     // (el proyecto capturado al empezar), nunca del global
     // procesosCurrentProyecto, por si el usuario ya cambió de proyecto
     // mientras se esperaba la respuesta de la IA.
-    let sumados = 0;
+    const anterior = (ePrev.chat || []).slice(0, -1).filter(m => m.role === 'assistant').slice(-1)[0];
+    const op = { pedido: procesosP3Pedido(msg, anterior && anterior.content), perdidas: 0 };
     await procesosP3Mutar(p, nombreEtapa, e => {
-      const items = procesosP3ItemsDeAcciones(e, parsed.acciones, permitidosChat, nombreEtapa); sumados = items.length;
+      const items = procesosP3ItemsDeAcciones(e, parsed.acciones, permitidosChat, nombreEtapa, op);
+      let noAgregados = [];
       if (items.length) {
         if (consulta) { const lista = procesosP3SumarItems(e.propuesta && e.propuesta.items, items); e.propuesta = lista.length ? { items: lista, nota: (e.propuesta && e.propuesta.nota) || 'Pedido por el chat de la etapa.' } : null; }
-        else procesosP3AplicarItems(e, items);
+        else { noAgregados = items.filter(i => i.noPedido).map(i => i.fila.tipo); procesosP3AplicarItems(e, items.filter(i => !i.noPedido)); }
       }
-      e.chat = ePrev.chat.concat([{ role: 'assistant', content: (parsed.reply || '(sin respuesta)') + (consulta && sumados ? '\n\n📝 Quedó como propuesta arriba de la lista: revisala y aplicala.' : '') }]);
+      const avisoTxt = procesosP3NoAgregadosTxt(noAgregados, op.perdidas);
+      e.chat = ePrev.chat.concat([{ role: 'assistant', content: (parsed.reply || '(sin respuesta)') + (consulta && items.length ? '\n\n📝 Quedó como propuesta arriba de la lista: revisala y aplicala.' : '') + (avisoTxt ? '\n\n' + avisoTxt : '') }]);
     });
 
     if (procesosCurrentProyecto === p) {
@@ -25789,7 +25833,7 @@ async function procesosChatSend() {
     // proyecto tal cual (comportamiento de antes, para no romper proyectos
     // que ya vienen categorizando por nombre).
     const categoriaMail = p.categoria || p.nombre;
-    const instrucciones = `Este es el contexto del proyecto sobre el que vamos a chatear:\n${contexto}${plantasCompactasTxt}${archivosProyectoTxt}${docsRefTxt}${catalogoTxt}${equiposDocTxtGeneral}\nA partir de ahora respondeme como asistente de este proyecto, en español.\n\nRespondé SIEMPRE con JSON válido (sin backticks ni texto extra), con esta forma exacta: {"respuesta":"...tu respuesta conversacional...","necesita_documentos":false,"necesita_mails":false,"proyecto_catalogo_solicitado":null,"actualizaciones_generales":{},"actualizaciones_corrientes":{},"acciones_equipos":[],"acciones_layout":[],"derivar_a_step2":null}. Este formato es obligatorio en TODAS tus respuestas de este chat, sin excepción, sin importar cuántos mensajes lleve la conversación — nunca respondas en texto plano suelto.\n${puedePedirDocs ? `- Si para responder necesitás revisar el contenido completo de ${carpeta ? 'los documentos originales del cliente, ' : ''}algún documento de referencia de la lista de arriba que ya esté analizado, o los documentos de un proyecto puntual de la base de proyectos anteriores (si tiene carpeta vinculada y ya analizada), poné "necesita_documentos":true y dejá "respuesta" vacío — te los voy a adjuntar en un segundo mensaje para que respondas de nuevo con este mismo formato. Si es un proyecto de la base de proyectos anteriores, poné además su nombre EXACTO (tal como figura en la lista de arriba) en "proyecto_catalogo_solicitado"; si no, dejalo en null.\n- Si algo que te piden figura en las listas de arriba pero está marcado como "SIN analizar todavía" (o sin descripción/resumen ni carpeta con contenido cacheado), NO lo inventes ni digas que no existe — contale al usuario que existe pero todavía no fue analizado, y que alguien tiene que abrirlo/correr "Generar resumen" o "Procesar pendientes" en Cfg Procesos IA para que vos puedas leerlo.\n` : ''}${puedePedirMails ? `- Este proyecto puede tener mails de Outlook categorizados con la categoría exacta ("${categoriaMail}"). Si para responder te serviría revisar esos mails (para saber qué pidió o aclaró el cliente, el estado de una consulta a un proveedor, etc.), poné "necesita_mails":true y dejá "respuesta" vacío — te los voy a adjuntar en un segundo mensaje (con el texto de sus adjuntos PDF/Word/Excel/imagen si tienen) para que respondas de nuevo con este mismo formato. No lo pidas si la consulta no tiene nada que ver con la correspondencia del proyecto.\n` : ''}- Los campos generales ya extraídos son: ${nombresGenerales}. Si alguno cambió o estaba mal, corregilo en "actualizaciones_generales" (string por campo).\n- Las corrientes de efluente ya extraídas son: ${descCorrientes}. Si un parámetro de alguna corriente cambió o estaba mal, corregilo en "actualizaciones_corrientes" con la forma {"NombreCorriente":{"NombreParametro":{"valor":...,"unidad":...,"limite_normativo":...,"fuente":"..."}}} — en "fuente" indicá de dónde salió el nuevo valor (ej. "corregido por el usuario en el chat" si te lo dijo directamente, o el documento puntual si lo vino a buscar ahí). En ambos casos contale al usuario qué actualizaste en "respuesta". Si no hay nada para actualizar, dejá ambos objetos vacíos.\n- Etapas del Paso 3 con equipos cargados: ${etapasTxt}. Si el usuario te pide agregar, sacar o ajustar un equipo de alguna de esas etapas (ej. "cambiá el modelo del soplador de LA", "sacá la bomba de reserva de SBR"), hacelo con "acciones_equipos": [{"etapa":"<nombre EXACTO de la etapa>","tipo":"agregar"|"editar"|"eliminar","equipoTipo":"<tipo EXACTO del equipo ya cargado, para editar/eliminar>","equipo":{"tipo":"...","cantidad":1,"especificacion":"...","modelo":"...","justificacion":"..."} (solo para agregar),"cambios":{...} (solo para editar, los campos que cambian)}]. Para "agregar", el "tipo" tiene que ser EXACTAMENTE uno de los ya configurados como equipo posible para esa etapa (los mismos que ya aparecen en "Equipos definidos por etapa" de arriba u otros de la misma lista cerrada de esa etapa) — si no estás seguro de cuáles son válidos para esa etapa, no agregues nada y sugerile al usuario ir al chat de esa etapa puntual en Paso 3. Para "editar"/"eliminar", "equipoTipo" tiene que matchear el "tipo" de un equipo que YA figura en esa etapa (ver "Equipos definidos por etapa"). Cada acción se aplica sola — si una etapa no existe o un equipo no matchea, esa acción en particular no hace nada (no rompe las demás). Cuando hagas una acción, contale al usuario qué cambiaste en "respuesta". NUNCA digas en "respuesta" que ya actualizaste, agregaste o corregiste un equipo (ni des un detalle del equipo "actualizado" como si ya estuviera guardado) salvo que hayas puesto la acción correspondiente en "acciones_equipos" en ESTA MISMA respuesta — si te falta un dato para poder hacerlo (ej. no sabés la lista cerrada de tipos válidos de esa etapa), decilo explícitamente y no apliques nada, en vez de inventar que ya quedó hecho.\n- Si el usuario te pide mover, correr, agrandar o achicar algo del FLOWSHEET (el dibujo de "Flowsheet de equipos" del Paso 3 — ej. "corré el sedimentador más a la derecha", "achicá el pozo de bombeo", "agrandá la bomba del reactor anóxico"), usá "acciones_layout": [{"tipo":"mover_etapa","etapa":"<nombre EXACTO de la etapa>","dx":40,"dy":0}] para mover una unidad entera (dx/dy en píxeles aproximados, positivo=derecha/abajo), {"tipo":"escalar_etapa","etapa":"...","factor":1.3} para agrandar (factor>1) o achicar (factor<1) una unidad entera, {"tipo":"mover_equipo","etapa":"...","equipoTipo":"<tipo EXACTO o parte del tipo del equipo>","dx":...,"dy":...} o {"tipo":"escalar_equipo","etapa":"...","equipoTipo":"...","factor":...} para un equipo puntual dentro de una etapa, o {"tipo":"reacomodar_todo"} si te piden resetear todos los movimientos manuales. Estas acciones son solo de POSICIÓN/TAMAÑO visual del dibujo — nunca cambian el diseño ni los equipos en sí. No inventes nombres de etapa o equipo: usá los que ya figuran en "Etapas del Paso 3 con equipos cargados" de arriba.\n${PROCESOS_STEP3_REGLAS_ESPECIFICACION}\n- Si el pedido es sobre los VALORES DE DISEÑO de una unidad del Paso 2 (una celda de la planilla de cálculo — caudal, dimensión, eficiencia, cualquier dato o resultado que veas en "Diseño del proyecto definido" más arriba), no lo resuelvas vos acá: usá "derivar_a_step2":{"hoja":"<nombre EXACTO de la unidad, tal como figura en 'Diseño del proyecto definido'>","mensaje":"<el pedido del usuario, reformulado en una instrucción autosuficiente — sin referencias tipo 'eso' o 'lo de antes' a esta conversación>"}. Eso se lo pasa directo al chat de esa unidad puntual, que tiene el detalle celda por celda de su planilla — vos no tenés esa información acá, así que no inventes ni calcules el valor vos mismo. Dejá "derivar_a_step2" en null si no aplica. Solo se puede derivar a una unidad que YA figura en "Diseño del proyecto definido" (si el Paso 2 todavía no está armado, avisale al usuario que primero tiene que terminarlo desde la pantalla de Paso 2).\n\nATENCIÓN especial si vas a completar o corregir un "limite_normativo" a partir de un documento de normativa: esos documentos suelen tener tablas con columnas distintas según el tipo de vuelco/destino (ej. "Colectora Cloacal", "Cond. Pluv. o cuerpo de agua superficial", "Absorción por el suelo"). Fijate primero cuál es el "Tipo de vuelco" de este proyecto (está en el contexto de arriba) y usá EXCLUSIVAMENTE el valor de esa columna en la fila de ese parámetro — verificá letra por letra que el número que vas a poner esté realmente en esa intersección fila×columna, no en una fila o columna vecina. NUNCA agregues condiciones ni valores que no estén escritos literalmente en el documento, y NUNCA uses un valor de tu conocimiento previo sobre esa normativa aunque te resulte familiar — usá exclusivamente lo que está escrito en el texto del documento que te adjunte. Si no podés identificar con certeza la columna correcta, no completes ese campo — explicaselo al usuario en "respuesta" en vez de adivinar.`;
+    const instrucciones = `Este es el contexto del proyecto sobre el que vamos a chatear:\n${contexto}${plantasCompactasTxt}${archivosProyectoTxt}${docsRefTxt}${catalogoTxt}${equiposDocTxtGeneral}\nA partir de ahora respondeme como asistente de este proyecto, en español.\n\nRespondé SIEMPRE con JSON válido (sin backticks ni texto extra), con esta forma exacta: {"respuesta":"...tu respuesta conversacional...","necesita_documentos":false,"necesita_mails":false,"proyecto_catalogo_solicitado":null,"actualizaciones_generales":{},"actualizaciones_corrientes":{},"acciones_equipos":[],"acciones_layout":[],"derivar_a_step2":null}. Este formato es obligatorio en TODAS tus respuestas de este chat, sin excepción, sin importar cuántos mensajes lleve la conversación — nunca respondas en texto plano suelto.\n${puedePedirDocs ? `- Si para responder necesitás revisar el contenido completo de ${carpeta ? 'los documentos originales del cliente, ' : ''}algún documento de referencia de la lista de arriba que ya esté analizado, o los documentos de un proyecto puntual de la base de proyectos anteriores (si tiene carpeta vinculada y ya analizada), poné "necesita_documentos":true y dejá "respuesta" vacío — te los voy a adjuntar en un segundo mensaje para que respondas de nuevo con este mismo formato. Si es un proyecto de la base de proyectos anteriores, poné además su nombre EXACTO (tal como figura en la lista de arriba) en "proyecto_catalogo_solicitado"; si no, dejalo en null.\n- Si algo que te piden figura en las listas de arriba pero está marcado como "SIN analizar todavía" (o sin descripción/resumen ni carpeta con contenido cacheado), NO lo inventes ni digas que no existe — contale al usuario que existe pero todavía no fue analizado, y que alguien tiene que abrirlo/correr "Generar resumen" o "Procesar pendientes" en Cfg Procesos IA para que vos puedas leerlo.\n` : ''}${puedePedirMails ? `- Este proyecto puede tener mails de Outlook categorizados con la categoría exacta ("${categoriaMail}"). Si para responder te serviría revisar esos mails (para saber qué pidió o aclaró el cliente, el estado de una consulta a un proveedor, etc.), poné "necesita_mails":true y dejá "respuesta" vacío — te los voy a adjuntar en un segundo mensaje (con el texto de sus adjuntos PDF/Word/Excel/imagen si tienen) para que respondas de nuevo con este mismo formato. No lo pidas si la consulta no tiene nada que ver con la correspondencia del proyecto.\n` : ''}- Los campos generales ya extraídos son: ${nombresGenerales}. Si alguno cambió o estaba mal, corregilo en "actualizaciones_generales" (string por campo).\n- Las corrientes de efluente ya extraídas son: ${descCorrientes}. Si un parámetro de alguna corriente cambió o estaba mal, corregilo en "actualizaciones_corrientes" con la forma {"NombreCorriente":{"NombreParametro":{"valor":...,"unidad":...,"limite_normativo":...,"fuente":"..."}}} — en "fuente" indicá de dónde salió el nuevo valor (ej. "corregido por el usuario en el chat" si te lo dijo directamente, o el documento puntual si lo vino a buscar ahí). En ambos casos contale al usuario qué actualizaste en "respuesta". Si no hay nada para actualizar, dejá ambos objetos vacíos.\n- Etapas del Paso 3 con equipos cargados: ${etapasTxt}. Si el usuario te pide agregar, sacar o ajustar un equipo de alguna de esas etapas (ej. "cambiá el modelo del soplador de LA", "sacá la bomba de reserva de SBR"), hacelo con "acciones_equipos": [{"etapa":"<nombre EXACTO de la etapa>","tipo":"agregar"|"editar"|"eliminar","equipoTipo":"<tipo EXACTO del equipo ya cargado, para editar/eliminar>","equipo":{"tipo":"...","cantidad":1,"especificacion":"...","modelo":"...","justificacion":"..."} (solo para agregar),"cambios":{...} (solo para editar, los campos que cambian)}]. Para "agregar", el "tipo" tiene que ser EXACTAMENTE uno de los ya configurados como equipo posible para esa etapa (los mismos que ya aparecen en "Equipos definidos por etapa" de arriba u otros de la misma lista cerrada de esa etapa) — si no estás seguro de cuáles son válidos para esa etapa, no agregues nada y sugerile al usuario ir al chat de esa etapa puntual en Paso 3. EXCEPCIÓN: si el usuario te pide expresamente un equipo que no está en esa lista, agregalo con el nombre que usó y aclará en "respuesta" que está fuera de la lista de la empresa; nunca lo hagas por iniciativa propia. Para "editar"/"eliminar", "equipoTipo" tiene que matchear el "tipo" de un equipo que YA figura en esa etapa (ver "Equipos definidos por etapa"). Cada acción se aplica sola — si una etapa no existe o un equipo no matchea, esa acción en particular no hace nada (no rompe las demás). Cuando hagas una acción, contale al usuario qué cambiaste en "respuesta". NUNCA digas en "respuesta" que ya actualizaste, agregaste o corregiste un equipo (ni des un detalle del equipo "actualizado" como si ya estuviera guardado) salvo que hayas puesto la acción correspondiente en "acciones_equipos" en ESTA MISMA respuesta — si te falta un dato para poder hacerlo (ej. no sabés la lista cerrada de tipos válidos de esa etapa), decilo explícitamente y no apliques nada, en vez de inventar que ya quedó hecho.\n- Si el usuario te pide mover, correr, agrandar o achicar algo del FLOWSHEET (el dibujo de "Flowsheet de equipos" del Paso 3 — ej. "corré el sedimentador más a la derecha", "achicá el pozo de bombeo", "agrandá la bomba del reactor anóxico"), usá "acciones_layout": [{"tipo":"mover_etapa","etapa":"<nombre EXACTO de la etapa>","dx":40,"dy":0}] para mover una unidad entera (dx/dy en píxeles aproximados, positivo=derecha/abajo), {"tipo":"escalar_etapa","etapa":"...","factor":1.3} para agrandar (factor>1) o achicar (factor<1) una unidad entera, {"tipo":"mover_equipo","etapa":"...","equipoTipo":"<tipo EXACTO o parte del tipo del equipo>","dx":...,"dy":...} o {"tipo":"escalar_equipo","etapa":"...","equipoTipo":"...","factor":...} para un equipo puntual dentro de una etapa, o {"tipo":"reacomodar_todo"} si te piden resetear todos los movimientos manuales. Estas acciones son solo de POSICIÓN/TAMAÑO visual del dibujo — nunca cambian el diseño ni los equipos en sí. No inventes nombres de etapa o equipo: usá los que ya figuran en "Etapas del Paso 3 con equipos cargados" de arriba.\n${PROCESOS_STEP3_REGLAS_ESPECIFICACION}\n- Si el pedido es sobre los VALORES DE DISEÑO de una unidad del Paso 2 (una celda de la planilla de cálculo — caudal, dimensión, eficiencia, cualquier dato o resultado que veas en "Diseño del proyecto definido" más arriba), no lo resuelvas vos acá: usá "derivar_a_step2":{"hoja":"<nombre EXACTO de la unidad, tal como figura en 'Diseño del proyecto definido'>","mensaje":"<el pedido del usuario, reformulado en una instrucción autosuficiente — sin referencias tipo 'eso' o 'lo de antes' a esta conversación>"}. Eso se lo pasa directo al chat de esa unidad puntual, que tiene el detalle celda por celda de su planilla — vos no tenés esa información acá, así que no inventes ni calcules el valor vos mismo. Dejá "derivar_a_step2" en null si no aplica. Solo se puede derivar a una unidad que YA figura en "Diseño del proyecto definido" (si el Paso 2 todavía no está armado, avisale al usuario que primero tiene que terminarlo desde la pantalla de Paso 2).\n\nATENCIÓN especial si vas a completar o corregir un "limite_normativo" a partir de un documento de normativa: esos documentos suelen tener tablas con columnas distintas según el tipo de vuelco/destino (ej. "Colectora Cloacal", "Cond. Pluv. o cuerpo de agua superficial", "Absorción por el suelo"). Fijate primero cuál es el "Tipo de vuelco" de este proyecto (está en el contexto de arriba) y usá EXCLUSIVAMENTE el valor de esa columna en la fila de ese parámetro — verificá letra por letra que el número que vas a poner esté realmente en esa intersección fila×columna, no en una fila o columna vecina. NUNCA agregues condiciones ni valores que no estén escritos literalmente en el documento, y NUNCA uses un valor de tu conocimiento previo sobre esa normativa aunque te resulte familiar — usá exclusivamente lo que está escrito en el texto del documento que te adjunte. Si no podés identificar con certeza la columna correcta, no completes ese campo — explicaselo al usuario en "respuesta" en vez de adivinar.`;
     // "instrucciones" es idéntico entre mensajes de la MISMA charla (mismo
     // proyecto, misma info ya extraída) — con cache_control, Anthropic lo
     // guarda de su lado y cobra bastante menos por él del segundo mensaje
@@ -25915,10 +25959,14 @@ async function procesosChatSend() {
     }
     // "Consultame antes": lo que pida el chat general sobre equipos queda como propuesta en cada etapa
     const consultaGral = procesosModoConsulta(p);
-    const propGral = consultaGral ? procesosP3ProponerDesdeChatGeneral(p, parsed.acciones_equipos) : null;
-    const edNuevo = consultaGral ? (propGral && propGral.ed) : procesosAplicarAccionesEquiposChat(p, parsed.acciones_equipos);
+    const anteriorGral = p.chat_historial.slice(0, -2).filter(m => m.role === 'assistant').slice(-1)[0];
+    const opGral = { pedido: procesosP3Pedido(msg, anteriorGral && anteriorGral.content), perdidas: 0, noAgregados: [] };
+    const propGral = consultaGral ? procesosP3ProponerDesdeChatGeneral(p, parsed.acciones_equipos, opGral) : null;
+    const edNuevo = consultaGral ? (propGral && propGral.ed) : procesosAplicarAccionesEquiposChat(p, parsed.acciones_equipos, opGral);
     if (edNuevo) fieldsToSave.equipos_data = edNuevo;
     if (propGral) p.chat_historial[p.chat_historial.length - 1].content += `\n\n📝 Dejé ${propGral.n} cambio(s) de equipos como propuesta en el Paso 3 (${propGral.etapas.join(', ')}). Todavía no se aplicaron: revisalos ahí.`;
+    const avisoGral = procesosP3NoAgregadosTxt(opGral.noAgregados || [], opGral.perdidas);
+    if (avisoGral) p.chat_historial[p.chat_historial.length - 1].content += '\n\n' + avisoGral;
     // Acciones de layout (mover/escalar en el Flowsheet): se aplican sobre
     // edNuevo si ya se tocó equipos_data en este mismo turno, o directo
     // sobre p si no — en cualquier caso terminan en fieldsToSave.equipos_data.
