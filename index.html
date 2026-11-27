@@ -448,7 +448,7 @@
     <div class="login-card">
       <div class="login-logo">
         <img src="icons/logo-aeration.png" alt="Aeration Argentina" />
-        <h1>MAIA <span id="maia-build-label">v.9</span></h1>
+        <h1>MAIA <span id="maia-build-label">v.10</span></h1>
         <p>Manejo de Aeration con IA</p>
       </div>
       <div id="login-error" class="login-error" style="display:none"></div>
@@ -505,7 +505,7 @@
       <img src="icons/logo-aeration.png" alt="Aeration" class="sidebar-logo" id="sidebar-logo-img" />
       <div class="sidebar-header-row">
         <div class="sidebar-header-text">
-          <h1>MAIA <span id="maia-build-label">v.9</span></h1>
+          <h1>MAIA <span id="maia-build-label">v.10</span></h1>
           <p>Manejo de Aeration con IA</p>
         </div>
         <button class="sidebar-toggle desktop-only" onclick="toggleSidebar()" title="Colapsar/expandir"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>
@@ -7853,6 +7853,7 @@ async function procesosExtraerTextoDeContentBlock(block, nombre) {
     });
     if (!resp.ok) return null;
     const data = await resp.json();
+    _procesosUltimaExtraccionCortada = data.stop_reason === 'max_tokens';
     return data.content?.find(c=>c.type==='text')?.text || null;
   } catch(e) { console.warn(`No se pudo extraer texto de "${nombre}":`, e.message); return null; }
 }
@@ -8073,7 +8074,7 @@ async function procesosListarArchivosCarpeta(siteId, itemId, token, rutaBase) {
   rutaBase = rutaBase || '';
   const archivos = [];
   const subcarpetas = [];
-  let url = `https://graph.microsoft.com/v1.0/sites/${siteId}/drive/items/${itemId}/children?$top=200&$select=id,name,file,folder,lastModifiedDateTime`;
+  let url = `https://graph.microsoft.com/v1.0/sites/${siteId}/drive/items/${itemId}/children?$top=200&$select=id,name,file,folder,lastModifiedDateTime,createdDateTime,createdBy,size,webUrl`;
   while (url) {
     const resp = await fetch(url, { headers: { Authorization: 'Bearer '+token } });
     if (!resp.ok) throw new Error('HTTP '+resp.status);
@@ -8153,11 +8154,11 @@ async function procesosExtraerTextosDeCarpeta(siteId, itemId, cacheActual, token
         const mt = /\.png$/i.test(f.name) ? 'image/png' : 'image/jpeg';
         block = {type:'image', source:{type:'base64', media_type:mt, data:btoa(binary)}};
       }
-      const texto = await procesosExtraerTextoDeContentBlock(block, f.name);
+      const texto = await procesosExtraerTextoDeContentBlock(block, f.name), cortado = _procesosUltimaExtraccionCortada;
       if (texto) {
         const resumen = await procesosResumirTexto(texto, f.name, f.carpeta);
         resultado.push({ nombre: f.name, carpeta: f.carpeta || '', texto, resumen });
-        cachePorId[procesosClaveArchivoCache(f.carpeta, f.name)] = { item_id: f.id, nombre: f.name, carpeta: f.carpeta || '', modificado: f.lastModifiedDateTime, texto, resumen };
+        cachePorId[procesosClaveArchivoCache(f.carpeta, f.name)] = { item_id: f.id, nombre: f.name, carpeta: f.carpeta || '', modificado: f.lastModifiedDateTime, texto, resumen, cortado };
         cambios = true;
       }
     } catch(e) { console.warn(`No se pudo extraer "${f.name}":`, e.message); }
@@ -8247,7 +8248,7 @@ async function procesosDocsToContentBlocks(token, docs) {
 // refresca sola al abrir OTRO proyecto (procesosAbrirProyecto la limpia) o al
 // usar "Generar resumen"/"Procesar pendientes" en Cfg Procesos IA.
 let _procesosBibliografiaCache = { proyectoId: null, porCategoria: {} };
-function procesosBibliografiaCacheReset() { _procesosBibliografiaCache = { proyectoId: null, porCategoria: {} }; }
+function procesosBibliografiaCacheReset() { _procesosBibliografiaCache = { proyectoId: null, porCategoria: {} }; procesosCatReset(); }
 // soloCache=true: NUNCA dispara una extracción nueva (eso es lo que hacían
 // procesosDocGetTextosCarpeta/procesosDocGetTexto cuando encontraban un
 // archivo sin procesar todavía — bajarlo y transcribirlo con IA ahí mismo,
@@ -9779,6 +9780,7 @@ function renderProcesosStepContent() {
     if (step === 2) procesosStep2AfterRender();
     if (step === 3 || step === 4) procesosP2AsegurarListo(p);
     if (step === 3) {
+      procesosCatAsegurar(p);
       procesosStep3DiagramaRender();
       if (!_procesosEquiposPlantillaCache) procesosEquiposPlantillaCargar().then(() => { if (procesosCurrentProyecto === p) renderProcesosStepContent(); });
     }
@@ -17058,6 +17060,473 @@ async function procesosStep2ChequearCumplimiento(model, hf) {
 }
 
 // ── Paso 3: etapas y equipos ────────────────────────────
+// ═══ Procesos IA · Paso 3: catálogos de equipos (ver, elegir, agregar), de dónde sale cada modelo y datos del catálogo hacia el cálculo ═══
+// Los catálogos son los documentos de categoría "Equipos" de Cfg Procesos IA (archivos o carpetas de SharePoint, con su texto transcripto en la base).
+// Quién subió cada uno y cuándo lo dice SharePoint. La fuente de un modelo NO se le cree a la IA: MAIA lo busca en el texto de los catálogos.
+let _procCat = null;
+const procesosCatNuevo = () => ({ empresa: currentEmpresa, docs: [], entradas: [], estado: 'sin_cargar', conSP: false, avisoSP: '', error: '', proveedores: {}, filtro: '', abierto: {}, subir: null, ocupado: {}, estadoTxt: {} });
+function procesosCatEstado() { if (!_procCat || _procCat.empresa !== currentEmpresa) _procCat = procesosCatNuevo(); return _procCat; }
+// al procesar algo (acá o en Cfg Procesos IA) los textos cambian: se vuelven a leer
+function procesosCatReset() { if (_procCat) { _procCat.estado = 'sin_cargar'; _procCat.conSP = false; } }
+
+function procesosCatEntrada(doc, archivo, carpeta) {
+  const nombre = doc.tipo === 'carpeta' ? procesosNombreConCarpeta(archivo, carpeta) : doc.nombre;
+  return { clave: doc.id + '|' + nombre, docId: doc.id, tipoDoc: doc.tipo === 'carpeta' ? 'carpeta' : 'archivo', archivo: doc.tipo === 'carpeta' ? archivo : doc.nombre, carpeta: carpeta || '', nombre, proveedor: doc.tipo === 'carpeta' ? ((carpeta || '').split('/')[0] || '(sin carpeta de proveedor)') : '(archivos sueltos)', texto: '', resumen: '', cortado: false, modificado: null, quien: '', cuando: '', url: '', tam: null, itemId: null, siteId: doc.site_id, falta: false, cambio: false };
+}
+function procesosCatEntradasDeBase(docs) {
+  const out = [];
+  docs.forEach(doc => {
+    if (doc.tipo === 'carpeta') (doc.archivos_cache || []).forEach(a => out.push(Object.assign(procesosCatEntrada(doc, a.nombre, a.carpeta), { texto: a.texto || '', resumen: a.resumen || '', cortado: !!a.cortado, modificado: a.modificado || null, itemId: a.item_id || null })));
+    else out.push(Object.assign(procesosCatEntrada(doc), { texto: doc.texto_extraido || '', resumen: doc.resumen_ia || '', modificado: doc.texto_extraido_at || null, itemId: doc.item_id }));
+  });
+  return out;
+}
+const procesosCatMeta = it => ({ quien: (it.createdBy && it.createdBy.user && it.createdBy.user.displayName) || '', cuando: it.createdDateTime || '', url: it.webUrl || '', tam: it.size != null ? it.size : null, itemId: it.id });
+// conSP: además de la base, lista SharePoint (archivos sin procesar, quién y cuándo). Pide sesión de Microsoft, así que solo se usa cuando el usuario abre los catálogos.
+async function procesosCatCargar(conSP) {
+  const c = procesosCatEstado();
+  if (c.cargando) { await c.cargando; if (!conSP || c.conSP) return c; }
+  const tarea = (async () => {
+    c.estado = c.estado === 'listo' ? 'listo' : 'cargando'; c.error = '';
+    const docs = await procesosGetDocumentosPorCategoria(['equipos']), entradas = procesosCatEntradasDeBase(docs);
+    c.docs = docs; c.avisoSP = '';
+    if (conSP && docs.length) {
+      try {
+        const token = await getMsToken();
+        for (const doc of docs) {
+          const base = `https://graph.microsoft.com/v1.0/sites/${doc.site_id}/drive/items/${doc.item_id}`;
+          if (doc.tipo !== 'carpeta') {
+            const r = await fetch(base + '?$select=id,name,size,webUrl,createdBy,createdDateTime,lastModifiedDateTime', { headers: { Authorization: 'Bearer ' + token } });
+            const e = entradas.find(x => x.docId === doc.id);
+            if (r.ok) { const it = await r.json(); Object.assign(e, procesosCatMeta(it), { cambio: !!(e.texto && e.modificado && new Date(it.lastModifiedDateTime) > new Date(e.modificado)) }); } else if (r.status === 404) e.falta = true;
+            continue;
+          }
+          const files = await procesosListarArchivosCarpeta(doc.site_id, doc.item_id, token), vistos = new Set();
+          files.forEach(f => {
+            const clave = doc.id + '|' + procesosNombreConCarpeta(f.name, f.carpeta); let e = entradas.find(x => x.clave === clave);
+            if (!e) { e = procesosCatEntrada(doc, f.name, f.carpeta); entradas.push(e); }
+            Object.assign(e, procesosCatMeta(f), { cambio: !!(e.texto && e.modificado && new Date(f.lastModifiedDateTime) > new Date(e.modificado)) }); vistos.add(clave);
+          });
+          entradas.filter(e => e.docId === doc.id && !vistos.has(e.clave)).forEach(e => { e.falta = true; });
+          const rf = await fetch(base + '/children?$top=200&$select=id,name,folder', { headers: { Authorization: 'Bearer ' + token } });
+          c.proveedores[doc.id] = rf.ok ? ((await rf.json()).value || []).filter(x => x.folder).map(x => x.name).sort((a, b) => a.localeCompare(b, 'es')) : [];
+        }
+        c.conSP = true;
+      } catch (e) { c.conSP = false; c.avisoSP = 'No se pudo leer SharePoint (' + e.message + '): se muestra solo lo ya procesado, sin quién lo subió ni cuándo.'; }
+    } else c.conSP = false;
+    c.entradas = entradas.sort((a, b) => a.proveedor.localeCompare(b.proveedor, 'es') || a.nombre.localeCompare(b.nombre, 'es'));
+    c.estado = 'listo';
+  })();
+  c.cargando = tarea.catch(e => { c.estado = 'error'; c.error = e.message; }).then(() => { c.cargando = null; });
+  await c.cargando; return c;
+}
+// Para verificar modelos alcanza con la base (no pide sesión de Microsoft)
+function procesosCatAsegurar(p) {
+  const c = procesosCatEstado();
+  if (c.estado !== 'sin_cargar' || c.cargando) return;
+  setTimeout(() => { procesosCatCargar(false).then(() => { if (procesosCurrentProyecto === p) renderProcesosStepContent(); }); }, 0);
+}
+async function procesosCatListos() { const c = procesosCatEstado(); if (c.estado !== 'listo') await procesosCatCargar(false); return c; }
+
+// ── ¿El modelo figura en el texto de algún catálogo? ──
+const procesosModTexto = s => String(s == null ? '' : s).normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const procesosModCompacto = s => procesosModTexto(s).replace(/[^a-z0-9]+/g, '');
+const _procModCache = new WeakMap();
+const procesosModTextoDe = e => { let v = _procModCache.get(e); if (!v || v.de !== e.texto) { v = { de: e.texto, t: procesosModTexto(e.texto + '\n' + e.nombre) }; _procModCache.set(e, v); } return v.t; };
+// letras y números seguidos, admitiendo separadores cortos ("GM10S" = "GM 10 S" = "GM-10S"), sin confundir "SB 10" con "SB 100" ni con "SB 10.5"
+function procesosModRe(txt) {
+  const t = procesosModTexto(txt).match(/[a-z]+|\d+/g); if (!t || t.join('').length < 3) return null;
+  return new RegExp('(?<![a-z0-9])' + t.join('[^a-z0-9\\n]{0,3}') + '(?![a-z0-9])(?![.,\\-]\\d)');
+}
+function procesosModeloPartes(modelo) {
+  const limpio = String(modelo || '').replace(/\((otra marca|no est)[^)]*\)/gi, '').trim(), partes = limpio.split(/\s*[—–]\s*|\s+-\s+/).filter(Boolean);
+  return { marca: partes.length > 1 ? partes[0].trim() : '', desig: partes.length > 1 ? partes.slice(1).join(' ').trim() : limpio };
+}
+function procesosModeloUbicar(modelo, entradas) {
+  const { marca, desig } = procesosModeloPartes(modelo), conTexto = (entradas || []).filter(e => e.texto && !e.falta);
+  const out = { nivel: null, docs: [], hayCatalogos: conTexto.length > 0 };
+  const re = procesosModRe(desig); if (!re) return out;
+  const marcaRe = marca ? procesosModRe(marca.split(/\s+/)[0]) : null, conMarca = e => !marcaRe || marcaRe.test(procesosModTextoDe(e));
+  let hallados = conTexto.filter(e => re.test(procesosModTextoDe(e)));
+  if (hallados.length) {
+    const deMarca = hallados.filter(conMarca);
+    out.nivel = deMarca.length ? 'exacto' : 'parcial'; out.docs = deMarca.length ? deMarca : hallados; return out;
+  }
+  // En las tablas la serie y el código suelen ir separados: se buscan los códigos (con la marca) y después el resto de las palabras
+  const palabras = desig.split(/\s+/).map(w => w.replace(/^[(\[]+|[,;:.)\]]+$/g, '')).filter(Boolean), codigos = [], resto = [], UNIDAD = /^(kw|hp|cv|w|v|hz|rpm|mm|cm|m|m2|m3|m3\/h|nm3\/h|l\/h|l\/s|mbar|bar|mca|kg|%)$/i;
+  const usadas = new Set();
+  palabras.forEach((w, i) => {
+    if (!/\d/.test(w)) return;
+    usadas.add(i);
+    if (UNIDAD.test(palabras[i + 1] || '')) { usadas.add(i + 1); return; }   // "7,5 kW" es un dato, no parte del código
+    const prev = palabras[i - 1] || '', conPrefijo = /^\d/.test(w) && /^[a-z]{1,4}$/i.test(prev) && !UNIDAD.test(prev);
+    if (conPrefijo) { codigos.push(prev + ' ' + w); usadas.add(i - 1); } else if (/[a-z]/i.test(w)) codigos.push(w);
+  });
+  palabras.forEach((w, i) => { if (!usadas.has(i) && !UNIDAD.test(w) && procesosModRe(w)) resto.push(w); });
+  const res = codigos.map(procesosModRe); if (!marcaRe || !res.length || res.some(r => !r)) return out;
+  hallados = conTexto.filter(e => conMarca(e) && res.every(r => r.test(procesosModTextoDe(e))));
+  if (!hallados.length) return out;
+  const completos = hallados.filter(e => resto.every(w => procesosModRe(w).test(procesosModTextoDe(e))));
+  out.nivel = completos.length ? 'exacto' : 'parcial'; out.docs = completos.length ? completos : hallados;
+  return out;
+}
+const PROC_CAT_SIN_VERIFICAR = 'No encuentro ese modelo en el texto de ningún catálogo cargado: verificalo antes de aceptarlo.';
+// Los modelos que no se pueden verificar se separan en un ítem aparte, sin tildar, para no frenar el resto de lo propuesto
+function procesosP3SepararModelos(items) {
+  const c = procesosCatEstado(); if (c.estado !== 'listo') return items;
+  const out = [], aparte = [];
+  items.forEach(i => {
+    const modelo = i.k === 'agregar' ? i.fila.modelo : i.k === 'editar' ? i.cambios.modelo : '';
+    if (!modelo || procesosModeloUbicar(modelo, c.entradas).nivel) { out.push(i); return; }
+    const fuente = i.k === 'agregar' ? i.fila.fuente : i.fuente;
+    if (i.k === 'agregar') { const fila = Object.assign({}, i.fila, { modelo: '' }); delete fila.fuente; out.push(Object.assign({}, i, { fila })); }
+    else { const cambios = Object.assign({}, i.cambios); delete cambios.modelo; if (Object.keys(cambios).length) out.push(Object.assign({}, i, { cambios, fuente: null })); }
+    aparte.push(procesosP3Item({ k: 'modelo', filaId: i.k === 'agregar' ? i.fila.id : i.filaId, nombre: i.k === 'agregar' ? i.fila.tipo : i.nombre, modelo, fuente: fuente || null, avisos: [PROC_CAT_SIN_VERIFICAR + (fuente && fuente.doc ? ` (La IA dijo que salió de "${fuente.doc}".)` : '')], incluir: false }));
+  });
+  return out.concat(aparte);
+}
+const procesosCatQuien = e => e.quien ? `subido por ${e.quien}${e.cuando ? ' el ' + new Date(e.cuando).toLocaleDateString('es-AR') : ''}` : '';
+// Texto de dónde figura un modelo (para filas y propuestas)
+function procesosCatFuenteTxt(modelo, fuente) {
+  const c = procesosCatEstado(); if (c.estado !== 'listo' || !modelo) return null;
+  const u = procesosModeloUbicar(modelo, c.entradas), dicho = fuente && fuente.doc && fuente.modelo === modelo ? fuente.doc : '';
+  if (u.nivel) {
+    const e = u.docs.find(d => d.nombre === dicho) || u.docs[0], extra = [procesosCatQuien(e), u.docs.length > 1 ? `y en ${u.docs.length - 1} más` : '', e.cortado ? 'transcripción cortada' : ''].filter(Boolean).join(' · ');
+    return { nivel: u.nivel, entrada: e, docs: u.docs, txt: (u.nivel === 'exacto' ? '📚 El modelo figura en ' : '📚 Solo parte del nombre figura en ') + `"${e.nombre}"${extra ? ' (' + extra + ')' : ''}${u.nivel === 'parcial' ? ': verificá que sea ese modelo exacto' : ''}.` };
+  }
+  const cortados = c.entradas.some(e => e.cortado);
+  return { nivel: null, docs: [], txt: !u.hayCatalogos ? '⚠ No hay catálogos procesados para verificar este modelo.' : dicho ? `⚠ La IA dijo que salió de "${dicho}", pero no encuentro ese modelo en su texto: verificalo.` : `⚠ Este modelo no figura en el texto de ningún catálogo cargado: verificalo${cortados ? ' (hay transcripciones cortadas: puede estar en la parte que falta)' : ''}.` };
+}
+function procesosCatFuenteHtml(p, etapa, q) {
+  const f = procesosCatFuenteTxt(q.modelo, q.fuente); if (!f) return '';
+  const s = procesosP3Attr(etapa);
+  return `<div style="width:100%;font-size:12px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-left:62px;color:${f.nivel === 'exacto' ? 'var(--text2)' : '#b8860b'}"><span>${esc(f.txt)}</span>${f.entrada && f.entrada.url ? `<a href="${esc(f.entrada.url)}" target="_blank" rel="noopener" style="font-size:12px">Abrir ↗</a>` : ''}${f.entrada ? procesosP3Boton(`procesosCatVer('${s}','${procesosP3Attr(f.entrada.nombre)}')`, 'Ver catálogo') + procesosP3Boton(`procesosCatDatosAlCalculo('${s}','${q.id}')`, '↩ Datos al cálculo', 'Busca en el catálogo los datos de este modelo que usa la planilla y los deja como propuesta en el Paso 2') : ''}</div>`;
+}
+async function procesosCatVer(etapa, nombre) {
+  const c = procesosCatEstado(); c.abierto[etapa] = true; c.filtro = nombre;
+  renderProcesosStepContent();
+  if (!c.conSP) { await procesosCatCargar(true); renderProcesosStepContent(); }
+}
+
+// ── Elegir catálogos para una etapa ──
+const procesosCatElegidos = (p, etapa) => (etapa && procesosP3Etapa(p, etapa).catalogos) || [];
+function procesosCatElegir(etapa, nombre, v) {
+  procesosP3MutarYDibujar(etapa, e => { const l = (e.catalogos || []).filter(x => x !== nombre); if (v) l.push(nombre); e.catalogos = l; });
+}
+function procesosCatElegirNinguno(etapa) { procesosP3MutarYDibujar(etapa, e => { e.catalogos = []; }); }
+// Bloques de los catálogos elegidos a mano (sin filtro por IA): null = no eligió nada
+async function procesosCatBloquesElegidos(etapa) {
+  const elegidos = procesosCatElegidos(procesosCurrentProyecto, etapa); if (!elegidos.length) return null;
+  const cand = await procesosObtenerCandidatosBibliografia(['equipos'], true);
+  return cand.filter(x => x.texto && elegidos.includes(x.nombre)).map(x => ({ block: { type: 'text', text: `Documento: ${x.nombre}\n\n${x.texto}` }, nombre: x.nombre }));
+}
+
+// ── Pantalla ──
+function procesosCatAbrir(clave, v) {
+  const c = procesosCatEstado(); c.abierto[clave] = v; if (!v) { c.subir = null; }
+  renderProcesosStepContent();
+  if (v && !c.conSP) procesosCatCargar(true).then(renderProcesosStepContent);
+}
+async function procesosCatRefrescar() { const c = procesosCatEstado(); c.conSP = false; procesosBibliografiaCacheReset(); await procesosCatCargar(true); renderProcesosStepContent(); }
+const procesosCatListaId = etapa => 'procesos-cat-lista-' + (etapa ? procesosNormTxt(etapa).replace(/ /g, '-') : 'general');
+function procesosCatFiltrar(etapa, v) {   // solo se vuelve a dibujar la lista, para no perder el cursor al escribir
+  procesosCatEstado().filtro = v;
+  const el = document.getElementById(procesosCatListaId(etapa)); if (el) el.innerHTML = procesosCatListaHtml(procesosCurrentProyecto, etapa);
+}
+function procesosCatListaHtml(p, etapa) {
+  const c = procesosCatEstado(), f = procesosModTexto(c.filtro).trim(), elegidos = new Set(procesosCatElegidos(p, etapa)), s = etapa ? procesosP3Attr(etapa) : '';
+  const lista = c.entradas.filter(e => !f || f.split(/\s+/).every(w => procesosModTexto(e.nombre + ' ' + e.resumen).includes(w)));
+  if (!c.entradas.length) return '<p class="hint">Todavía no hay catálogos. Para empezar hace falta una carpeta (o archivo) de SharePoint cargada en Cfg Procesos IA &gt; Documentos de referencia, con categoría "Equipos (Paso 3)".</p>';
+  if (!lista.length) return `<p class="hint">Ninguno coincide. También podés buscar un modelo dentro del texto: ${procesosP3Boton(`procesosCatBuscarEnTexto('${s}')`, 'Buscar en el contenido')}</p>`;
+  const MAX = 60; let prov = null;
+  // lo elegido va primero para tenerlo a la vista
+  const orden = elegidos.size ? lista.filter(e => elegidos.has(e.nombre)).concat(lista.filter(e => !elegidos.has(e.nombre))) : lista;
+  return orden.slice(0, MAX).map(e => {
+    const cab = e.proveedor !== prov ? `<div style="font-weight:700;font-size:12px;margin:8px 0 2px">${esc(prov = e.proveedor)}</div>` : '';
+    const ocupado = c.ocupado[e.clave], msg = c.estadoTxt[e.clave];
+    const estado = e.falta ? '<span style="color:var(--red)">ya no está en SharePoint</span>' : !e.texto ? '<span style="color:#b8860b">⏳ sin procesar (la IA todavía no lo puede usar)</span>' : e.cambio ? '<span style="color:#b8860b">✎ cambió en SharePoint desde que se procesó</span>' : e.cortado ? '<span style="color:#b8860b">⚠ listo, pero la transcripción quedó cortada (catálogo largo): puede faltar información</span>' : '<span style="color:var(--green)">✓ listo</span>';
+    const meta = [procesosCatQuien(e), e.tam ? formatSize(e.tam) : ''].filter(Boolean).join(' · ');
+    return `${cab}<div style="display:flex;gap:8px;align-items:flex-start;border-top:1px solid var(--border);padding:6px 0;font-size:12.5px">
+      ${etapa ? `<input type="checkbox" style="width:auto;margin-top:2px" title="Usarlo para buscar modelos en esta etapa" ${elegidos.has(e.nombre) ? 'checked' : ''} ${e.texto && !e.falta ? '' : 'disabled'} onchange="procesosCatElegir('${s}','${procesosP3Attr(e.nombre)}',this.checked)" />` : ''}
+      <div style="flex:1;min-width:0"><div style="word-break:break-word"><b>${esc(e.archivo)}</b>${e.carpeta && e.carpeta.includes('/') ? ` <span class="hint" style="margin:0">${esc(e.carpeta.split('/').slice(1).join('/'))}</span>` : ''}</div>
+        ${e.resumen ? `<div class="hint" style="margin:0" title="${esc(e.resumen)}">${esc(e.resumen.length > 220 ? e.resumen.slice(0, 218) + '…' : e.resumen)}</div>` : ''}
+        <div style="font-size:11.5px">${estado}${meta ? ' <span style="color:var(--text2)">· ' + esc(meta) + '</span>' : ''}</div>${msg ? `<div style="font-size:11.5px;color:${/^✕/.test(msg) ? 'var(--red)' : 'var(--text2)'}">${esc(msg)}</div>` : ''}</div>
+      <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end">${!e.falta && (!e.texto || e.cambio) ? procesosP3Boton(`procesosCatProcesar('${procesosP3Attr(e.clave)}')`, ocupado ? '⏳' : e.cambio ? 'Volver a procesar' : 'Procesar') : ''}${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="width:auto;padding:3px 9px;font-size:12px;text-decoration:none">Abrir ↗</a>` : ''}</div></div>`;
+  }).join('') + (orden.length > MAX ? `<p class="hint">Se muestran ${MAX} de ${orden.length}: afiná la búsqueda.</p>` : '');
+}
+// Busca en el texto completo de los catálogos (no solo en nombre y resumen)
+function procesosCatBuscarEnTexto(etapa) {
+  const c = procesosCatEstado(), el = document.getElementById(procesosCatListaId(etapa || null)); if (!el) return;
+  const palabras = procesosModTexto(c.filtro).split(/\s+/).filter(Boolean);
+  const l = c.entradas.filter(e => e.texto && palabras.every(w => procesosModTextoDe(e).includes(w)));
+  el.innerHTML = l.length ? `<p class="hint">En el contenido de ${l.length} catálogo(s):</p>` + l.slice(0, 30).map(e => `<div style="border-top:1px solid var(--border);padding:5px 0;font-size:12.5px"><b>${esc(e.nombre)}</b>${e.url ? ` <a href="${esc(e.url)}" target="_blank" rel="noopener">Abrir ↗</a>` : ''}${etapa ? ' ' + procesosP3Boton(`procesosCatElegir('${procesosP3Attr(etapa)}','${procesosP3Attr(e.nombre)}',true)`, 'Usar en esta etapa') : ''}</div>`).join('') : '<p class="hint">No aparece en el texto de ningún catálogo procesado.</p>';
+}
+function procesosCatTarjetaHtml(p, etapa) {
+  const c = procesosCatEstado(), clave = etapa || '', abierto = !!c.abierto[clave], s = etapa ? procesosP3Attr(etapa) : '', n = procesosCatElegidos(p, etapa).length;
+  const listos = c.entradas.filter(e => e.texto && !e.falta).length;
+  const resumen = etapa ? (n ? `<span style="color:var(--blue);font-size:12.5px">usa solo ${n} elegido${n === 1 ? '' : 's'}</span>` : '<span class="hint" style="margin:0">MAIA elige los que aplican</span>') : c.estado === 'listo' ? `<span class="hint" style="margin:0">${listos} listo${listos === 1 ? '' : 's'}${c.conSP && c.entradas.length > listos ? `, ${c.entradas.length - listos} sin procesar o no disponibles` : ''}</span>` : '';
+  const cab = `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;cursor:pointer" onclick="procesosCatAbrir('${s}',${!abierto})"><div class="card-label" style="margin:0">${abierto ? '▾' : '▸'} 📚 ${etapa ? 'Catálogos para esta etapa' : 'Catálogos de equipos'}</div>${resumen}</div>`;
+  if (!abierto) return `<div class="card" style="margin:8px 0">${cab}</div>`;
+  let cuerpo;
+  if (c.estado === 'error') cuerpo = `<p class="hint" style="color:var(--red)">✕ No se pudieron leer los catálogos: ${esc(c.error)} ${procesosP3Boton('procesosCatRefrescar()', 'Reintentar')}</p>`;
+  else if (c.estado !== 'listo' || c.cargando) cuerpo = '<p class="hint">⏳ Leyendo los catálogos…</p>';
+  else cuerpo = `${etapa ? `<p class="hint" style="margin:6px 0">${n ? `Para buscar modelos y en el chat de esta etapa se usa <b>solo lo tildado (${n})</b>. ${procesosP3Boton(`procesosCatElegirNinguno('${s}')`, 'Volver a que elija MAIA')}` : 'Si tildás catálogos, para esta etapa se usan solo esos. Sin tildar nada, MAIA elige los que aplican.'}</p>` : ''}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0"><input placeholder="Buscar por proveedor, nombre o tema…" value="${esc(c.filtro)}" oninput="procesosCatFiltrar(${etapa ? `'${s}'` : 'null'},this.value)" style="flex:1;min-width:180px;font-size:13px;padding:6px 10px" />${procesosP3Boton('procesosCatRefrescar()', '⟳ Actualizar')}${procesosP3Boton(`procesosCatSubirAbrir('${s}')`, '+ Agregar catálogo', '', 'btn-primary')}</div>
+    ${c.avisoSP ? `<p class="hint" style="color:#b8860b">⚠ ${esc(c.avisoSP)}</p>` : ''}
+    ${c.subir && c.subir.donde === clave ? procesosCatSubirHtml() : ''}
+    <div id="${procesosCatListaId(etapa)}" style="max-height:360px;overflow-y:auto">${procesosCatListaHtml(p, etapa)}</div>`;
+  return `<div class="card" style="margin:8px 0">${cab}${cuerpo}</div>`;
+}
+
+// ── Procesar un archivo (transcribir y resumir) ──
+let _procesosUltimaExtraccionCortada = false;
+async function procesosCatTranscribir(siteId, item, carpeta) {
+  const token = await getMsToken(), nombre = item.name, esPdf = /\.pdf$/i.test(nombre), esImg = /\.(jpe?g|png)$/i.test(nombre);
+  const url = `https://graph.microsoft.com/v1.0/sites/${siteId}/drive/items/${item.id}/content${esPdf || esImg ? '' : '?format=pdf'}`;
+  const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token } }); if (!r.ok) throw new Error('No se pudo bajar el archivo de SharePoint (' + r.status + ').');
+  const bytes = new Uint8Array(await r.arrayBuffer()); let bin = ''; for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+  if (!esImg && procesosContarPaginasPdfAprox(bin) > 100) throw new Error('Tiene más de 100 páginas: la IA no lo puede leer entero. Subí solo las páginas que interesan.');
+  const block = esImg ? { type: 'image', source: { type: 'base64', media_type: /\.png$/i.test(nombre) ? 'image/png' : 'image/jpeg', data: btoa(bin) } } : { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: btoa(bin) } };
+  const texto = await procesosExtraerTextoDeContentBlock(block, nombre); if (!texto) throw new Error('La IA no pudo transcribirlo: probá de nuevo.');
+  const cortado = _procesosUltimaExtraccionCortada, resumen = await procesosResumirTexto(texto, nombre, carpeta);
+  return { texto, resumen, cortado };
+}
+async function procesosCatGuardarTexto(docId, item, carpeta, r) {
+  const session = JSON.parse(localStorage.getItem('daia_session') || 'null'), H = { Authorization: 'Bearer ' + session.token };
+  // se vuelve a leer justo antes de guardar, para no pisar lo que haya agregado otra persona mientras se transcribía
+  const g = await supaFetch(`/rest/v1/procesos_documentos?id=eq.${docId}&select=archivos_cache`, { headers: H }), filas = await g.json().catch(() => null);
+  if (!g.ok || !Array.isArray(filas) || !filas.length) throw new Error('No se pudo leer la carpeta de catálogos en la base.');
+  const clave = procesosClaveArchivoCache(carpeta, item.name);
+  const nuevo = (filas[0].archivos_cache || []).filter(a => procesosClaveArchivoCache(a.carpeta, a.nombre) !== clave).concat([{ item_id: item.id, nombre: item.name, carpeta: carpeta || '', modificado: item.lastModifiedDateTime || new Date().toISOString(), texto: r.texto, resumen: r.resumen, cortado: r.cortado }]);
+  const w = await supaFetch(`/rest/v1/procesos_documentos?id=eq.${docId}`, { method: 'PATCH', headers: Object.assign({ Prefer: 'return=representation' }, H), body: JSON.stringify({ archivos_cache: nuevo, texto_extraido_at: new Date().toISOString() }) });
+  const ok = w.ok ? await w.json().catch(() => null) : null;
+  if (!Array.isArray(ok) || !ok.length) throw new Error('Se transcribió, pero la base no dejó guardarlo (puede ser un tema de permisos de tu usuario).');
+}
+async function procesosCatProcesar(clave) {
+  const c = procesosCatEstado(), e = c.entradas.find(x => x.clave === clave); if (!e || c.ocupado[clave]) return;
+  const doc = c.docs.find(d => d.id === e.docId);
+  c.ocupado[clave] = true; c.estadoTxt[clave] = 'Transcribiendo con IA (puede tardar un par de minutos)…'; renderProcesosStepContent();
+  try {
+    if (e.tipoDoc === 'carpeta') {
+      if (!e.itemId) throw new Error('Actualizá la lista y probá de nuevo.');
+      const token = await getMsToken(), m = await fetch(`https://graph.microsoft.com/v1.0/sites/${doc.site_id}/drive/items/${e.itemId}?$select=id,name,lastModifiedDateTime`, { headers: { Authorization: 'Bearer ' + token } });
+      if (!m.ok) throw new Error('No encuentro el archivo en SharePoint.');
+      const item = await m.json();
+      await procesosCatGuardarTexto(doc.id, item, e.carpeta, await procesosCatTranscribir(doc.site_id, item, e.carpeta));
+    } else if (!(await procesosDocGetTexto(Object.assign({}, doc), await getMsToken()))) throw new Error('No se pudo transcribir.');
+    delete c.estadoTxt[clave];
+    procesosBibliografiaCacheReset(); await procesosCatCargar(true);
+  } catch (err) { c.estadoTxt[clave] = '✕ ' + err.message; }
+  delete c.ocupado[clave]; renderProcesosStepContent();
+}
+
+// ── Agregar un catálogo ──
+const PROC_CAT_EXT = /\.(pdf|docx?|xlsx?|pptx?|jpe?g|png)$/i;
+function procesosCatSubirAbrir(donde) {
+  const c = procesosCatEstado(), carpetas = c.docs.filter(d => d.tipo === 'carpeta');
+  if (!carpetas.length) { alert('Para subir catálogos hace falta una carpeta de SharePoint cargada en Cfg Procesos IA > Documentos de referencia, con categoría "Equipos (Paso 3)" (botón "Vincular carpeta").'); return; }
+  c.subir = c.subir && c.subir.donde === donde ? null : { donde, docId: carpetas[0].id, proveedor: '', nuevo: '', archivo: null, ocupado: false, msg: '', error: false };
+  renderProcesosStepContent();
+}
+function procesosCatSubirCampo(campo, v, redibujar) { const s = procesosCatEstado().subir; if (!s) return; s[campo] = v; if (campo === 'docId') s.proveedor = ''; if (redibujar) renderProcesosStepContent(); }
+function procesosCatSubirHtml() {
+  const c = procesosCatEstado(), s = c.subir, carpetas = c.docs.filter(d => d.tipo === 'carpeta'), provs = c.proveedores[s.docId] || [];
+  return `<div style="border:1px solid var(--blue);border-radius:8px;padding:10px;margin:6px 0;font-size:12.5px">
+    <b>Agregar un catálogo</b> <span class="hint" style="margin:0">Se guarda en SharePoint con tu usuario y queda disponible para todos los proyectos.</span>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">
+      ${s.archivo ? `<span><b>${esc(s.archivo.name)}</b> (${formatSize(s.archivo.size)}) ${s.ocupado ? '' : procesosP3Boton("procesosCatSubirCampo('archivo',null,true)", 'Cambiar')}</span>` : `<input type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png" style="font-size:12px" onchange="procesosCatSubirCampo('archivo',this.files[0]||null,true)" />`}
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">
+      ${carpetas.length > 1 ? `<span class="hint" style="margin:0">En</span><select style="width:auto;font-size:12.5px;padding:4px 8px" onchange="procesosCatSubirCampo('docId',this.value,true)">${carpetas.map(d => `<option value="${d.id}" ${s.docId === d.id ? 'selected' : ''}>${esc(d.nombre)}</option>`).join('')}</select>` : ''}
+      <span class="hint" style="margin:0">Proveedor</span><select style="width:auto;font-size:12.5px;padding:4px 8px" onchange="procesosCatSubirCampo('proveedor',this.value,true)"><option value="">— elegir —</option>${provs.map(x => `<option value="${esc(x)}" ${s.proveedor === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}<option value="__nuevo__" ${s.proveedor === '__nuevo__' ? 'selected' : ''}>＋ Proveedor nuevo</option><option value="__raiz__" ${s.proveedor === '__raiz__' ? 'selected' : ''}>Sin carpeta de proveedor</option></select>
+      ${s.proveedor === '__nuevo__' ? `<input value="${esc(s.nuevo)}" placeholder="Nombre del proveedor" style="width:200px;font-size:12.5px;padding:4px 8px" oninput="procesosCatSubirCampo('nuevo',this.value)" />` : ''}
+    </div>
+    <div style="display:flex;gap:6px;margin-top:8px"><button class="btn btn-green btn-sm" style="width:auto" ${s.ocupado ? 'disabled' : ''} onclick="procesosCatSubir()">${s.ocupado ? '⏳ Trabajando…' : '⬆ Subir y procesar'}</button>${s.ocupado ? '' : procesosP3Boton('procesosCatEstado().subir=null;renderProcesosStepContent()', 'Cancelar')}</div>
+    ${s.msg ? `<div style="margin-top:6px;color:${s.error ? 'var(--red)' : 'var(--text2)'};white-space:pre-wrap">${esc(s.msg)}</div>` : ''}</div>`;
+}
+const procesosCatBaseNombre = n => procesosNormTxt(String(n).replace(/\.[a-z0-9]+$/i, '').replace(/\(\d+\)|\bcopia\b|\bcopy\b/gi, ' '));
+// ¿Ya hay algo igual o muy parecido? (mismo nombre, mismo tamaño exacto o nombre casi igual con los mismos números)
+function procesosCatParecidos(nombre, tam, entradas) {
+  const base = procesosCatBaseNombre(nombre), tk = new Set(base.split(' ').filter(Boolean)), nums = s => (s.match(/\d+/g) || []).sort().join(',');
+  return entradas.filter(e => !e.falta).map(e => {
+    const b = procesosCatBaseNombre(e.archivo);
+    if (b === base) return { e, motivo: 'mismo nombre' };
+    if (tam && e.tam === tam) return { e, motivo: 'mismo tamaño exacto (puede ser el mismo archivo con otro nombre)' };
+    const o = new Set(b.split(' ').filter(Boolean)), comunes = [...tk].filter(x => o.has(x)).length, union = new Set([...tk, ...o]).size;
+    return union >= 3 && comunes / union >= 0.65 && nums(base) === nums(b) ? { e, motivo: 'nombre muy parecido' } : null;
+  }).filter(Boolean);
+}
+async function procesosCatSubirArchivo(token, siteId, folderId, file) {
+  const base = `https://graph.microsoft.com/v1.0/sites/${siteId}/drive/items/${folderId}:/${encodeURIComponent(file.name)}:`, H = { Authorization: 'Bearer ' + token };
+  // nunca se reemplaza: si ya hay uno con ese nombre, SharePoint le pone otro nombre a la copia nueva
+  if (file.size <= 4 * 1024 * 1024) { const r = await fetch(base + '/content?@microsoft.graph.conflictBehavior=rename', { method: 'PUT', headers: Object.assign({ 'Content-Type': file.type || 'application/octet-stream' }, H), body: file }); if (!r.ok) throw await casoSpErr(r); return await r.json(); }
+  const ses = await fetch(base + '/createUploadSession', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ item: { '@microsoft.graph.conflictBehavior': 'rename' } }) });
+  if (!ses.ok) throw await casoSpErr(ses);
+  return await casoSpSubirPartes((await ses.json()).uploadUrl, file, casoSpErr);
+}
+async function procesosCatCarpetaProveedor(token, doc, nombre) {
+  const base = `https://graph.microsoft.com/v1.0/sites/${doc.site_id}/drive/items/${doc.item_id}`, H = { Authorization: 'Bearer ' + token };
+  const g = await fetch(`${base}:/${encodeURIComponent(nombre)}?$select=id,name,folder`, { headers: H });
+  if (g.ok) { const j = await g.json(); if (j.folder) return j; throw new Error(`Ya hay un archivo (no una carpeta) que se llama "${nombre}".`); }
+  const r = await fetch(base + '/children', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, H), body: JSON.stringify({ name: nombre, folder: {}, '@microsoft.graph.conflictBehavior': 'fail' }) });
+  if (!r.ok) throw await casoSpErr(r);
+  return await r.json();
+}
+async function procesosCatSubir() {
+  const c = procesosCatEstado(), s = c.subir; if (!s || s.ocupado) return;
+  const decir = (msg, error) => { s.msg = msg; s.error = !!error; renderProcesosStepContent(); };
+  const file = s.archivo, doc = c.docs.find(d => d.id === s.docId);
+  if (!file) return decir('Elegí el archivo.', true);
+  if (!PROC_CAT_EXT.test(file.name)) return decir('Formato no admitido: usá PDF, Word, Excel, PowerPoint o imagen.', true);
+  if (file.size > 100 * 1024 * 1024) return decir('Pesa más de 100 MB: es demasiado grande para subirlo desde acá.', true);
+  if (!s.proveedor) return decir('Elegí el proveedor (o "Sin carpeta de proveedor").', true);
+  const nuevo = String(s.nuevo || '').replace(/[\\/:*?"<>|#%]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+|\.+$/g, '');
+  if (s.proveedor === '__nuevo__' && !nuevo) return decir('Escribí el nombre del proveedor.', true);
+  let proveedor = s.proveedor === '__nuevo__' ? nuevo : s.proveedor === '__raiz__' ? '' : s.proveedor;
+  const igual = (c.proveedores[doc.id] || []).find(x => procesosNormTxt(x) === procesosNormTxt(proveedor)); if (proveedor && igual) proveedor = igual;   // no crear "aerzen" si ya está "Aerzen"
+  s.ocupado = true; decir('Revisando que no esté repetido…');
+  try {
+    procesosBibliografiaCacheReset(); await procesosCatCargar(true);   // lista al día: puede que otra persona lo haya subido recién
+    if (!c.conSP) throw new Error('No pude leer SharePoint para revisar duplicados. Iniciá sesión de Microsoft y probá de nuevo.');
+    const parecidos = procesosCatParecidos(file.name, file.size, c.entradas);
+    if (parecidos.length && !confirm(`Puede que este catálogo ya esté cargado:\n\n${parecidos.slice(0, 5).map(x => `• ${x.e.nombre} — ${x.motivo}${procesosCatQuien(x.e) ? ' (' + procesosCatQuien(x.e) + ')' : ''}`).join('\n')}${parecidos.length > 5 ? `\n…y ${parecidos.length - 5} más` : ''}\n\n¿Subirlo igual? (No se reemplaza nada: quedan los dos.)`)) { s.ocupado = false; return decir('No se subió: revisá los que ya están en la lista.'); }
+    const token = await getMsToken();
+    const carpetaId = proveedor ? (await procesosCatCarpetaProveedor(token, doc, proveedor)).id : doc.item_id;
+    decir('Subiendo a SharePoint…');
+    const item = await procesosCatSubirArchivo(token, doc.site_id, carpetaId, file);
+    const guardadoComo = (item && item.name) || file.name;
+    s.archivo = null;
+    decir(`✓ Subido${guardadoComo !== file.name ? ` como "${guardadoComo}" (ya había uno con ese nombre)` : ''}. Ahora lo transcribe la IA (puede tardar un par de minutos)…`);
+    let aviso = '', procesado = true;
+    try {
+      if (!item || !item.id) throw new Error('SharePoint no devolvió los datos del archivo: procesalo desde la lista.');
+      const r = await procesosCatTranscribir(doc.site_id, item, proveedor);
+      await procesosCatGuardarTexto(doc.id, item, proveedor, r);
+      if (r.cortado) aviso = '\n⚠ Es largo y la transcripción quedó cortada: puede faltar información. Conviene subir solo las páginas que interesan.';
+    } catch (ep) { procesado = false; aviso = '\n⚠ Todavía no está listo para la IA: ' + ep.message + '\nNo lo vuelvas a subir: usá "Procesar" en la lista.'; }
+    procesosBibliografiaCacheReset(); await procesosCatCargar(true);
+    c.filtro = guardadoComo; s.ocupado = false;
+    decir(procesado ? `✓ "${guardadoComo}" quedó cargado.${aviso}` : `"${guardadoComo}" se subió a SharePoint.${aviso}`, !!aviso);
+  } catch (e) {
+    s.ocupado = false;
+    decir('✕ ' + (e.status === 403 ? 'Tu usuario no tiene permiso para escribir en esa carpeta de SharePoint.' : e.message), true);
+  }
+}
+
+// ── Del catálogo al cálculo ──
+// Busca en el catálogo los datos del modelo que usa la planilla. Cada dato viene con la frase textual: MAIA comprueba por código que la frase esté en el catálogo y que el número salga de ella.
+const PROCESOS_TOOL_DATOS_CALCULO = { name: 'datos_para_calculo', description: 'Datos del catálogo de un modelo que corresponden a datos de entrada de la planilla.', input_schema: { type: 'object', properties: {
+  datos: { type: 'array', items: { type: 'object', properties: { unidad: { type: 'string' }, celda: { type: 'string' }, valor: { type: 'number', description: 'En la unidad de la celda.' }, cita: { type: 'string', description: 'Fragmento COPIADO TEXTUAL del catálogo que contiene el número (la fila o frase, sin cambiar nada).' }, documento: { type: 'string' }, condicion: { type: 'string', description: 'A qué condición corresponde (caudal, presión, profundidad, temperatura).' }, motivo: { type: 'string' } }, required: ['unidad', 'celda', 'valor', 'cita', 'documento', 'motivo'] } },
+  sin_celda: { type: 'array', description: 'Datos útiles del modelo que ninguna celda pide.', items: { type: 'object', properties: { dato: { type: 'string' }, cita: { type: 'string' } }, required: ['dato'] } },
+  nota: { type: 'string', description: 'Qué faltó o qué hay que verificar.' } }, required: ['datos'] } };
+const PROC_CAT_CONVERSIONES = [1000, 0.001, 100, 0.01, 10, 0.1, 60, 1 / 60, 3600, 1 / 3600, 3.6, 1 / 3.6, 24, 1 / 24, 98.0665, 1 / 98.0665];
+// ¿El valor sale de algún número de la cita? 'textual', 'conversion' o null
+function procesosCatNumeroEnCita(valor, cita) {
+  const nums = (String(cita).match(/\d[\d.,]*/g) || []).flatMap(t => { const l = t.replace(/[.,]+$/, ''); return [procesosNumeroDe(l), Number(l.replace(',', '.'))]; }).filter(n => n != null && isFinite(n));
+  const cerca = (a, b, tol) => Math.abs(a - b) <= Math.max(1e-9, Math.abs(b) * tol);
+  if (nums.some(n => cerca(n, valor, 0.001))) return 'textual';
+  return nums.some(n => n !== 0 && PROC_CAT_CONVERSIONES.some(f => cerca(n * f, valor, 0.01))) ? 'conversion' : null;
+}
+function procesosCatUnidadesDeFila(p, etapa, q) {
+  const tren = procesosUnidadesTren(p); let l = [etapa];
+  if (q.p2) { const it = procesosP2Items(p).items.get(q.p2.clave); l = it ? it.alimenta : String(q.p2.foto.alimenta || '').split(', '); }
+  else procesosStep2AuxiliaresDe(p, etapa).forEach(a => l.push(a));
+  return l.filter(u => tren.includes(u));
+}
+const _procCatDatosOcupado = {};
+async function procesosCatDatosAlCalculo(etapa, filaId) {
+  const p = procesosCurrentProyecto, statusId = 'procesos-step3-status', q = procesosP3Etapa(p, etapa).equipos.find(x => x.id === filaId);
+  if (!q || !q.modelo || _procCatDatosOcupado[filaId]) return;
+  _procCatDatosOcupado[filaId] = true;
+  try {
+    showMsg(statusId, 'loading', 'Leyendo la planilla y el catálogo...');
+    const f = (await procesosCatListos(), procesosCatFuenteTxt(q.modelo, q.fuente));
+    if (!f || !f.nivel) throw new Error('El modelo no figura en ningún catálogo cargado: no hay de dónde sacar los datos.');
+    const fuentes = [f.entrada].concat(f.docs.filter(d => d !== f.entrada)).slice(0, 3);
+    procesosStep2ResetIfNeeded(p);
+    if (!procesosStep2State.workbook && !procesosStep2State.loading) await procesosStep2CargarPlanilla();
+    if (!procesosStep2State.workbook) throw new Error('No se pudo leer la planilla del Paso 2.');
+    const unidades = procesosCatUnidadesDeFila(p, etapa, q); if (!unidades.length) throw new Error('No encuentro en el Paso 2 las unidades que usan este equipo.');
+    const celdas = {};
+    const bloqueUnidades = unidades.map(u => {
+      const hf = procesosStep2GetHF(u), model = procesosStep2State.hojaModels[u], h = p.diseno_data.hojas[u] || {}, ocultas = new Set(h.filasOcultas || []), fij = procesosFijados(h);
+      const lista = model.cells.filter(c => !c.isFormula && !ocultas.has(c.ref));
+      celdas[u] = new Map(lista.map(c => [c.ref, { c, hf, fijada: fij.has(c.ref) }]));
+      return `UNIDAD "${u}" — datos de entrada (celda | nombre | valor actual):\n` + lista.map(c => `${c.ref} | ${c.label}${c.unidad ? ' (' + c.unidad + ')' : ''} | ${procesosStep2ValorTexto(hf.getCellValue({ sheet: 0, row: c.row, col: c.col }))}${fij.has(c.ref) ? ' [fijado por el diseñador]' : ''}`).join('\n');
+    }).join('\n\n');
+    const apiKey = getApiKey(); if (!apiKey) throw new Error('API key no disponible.');
+    showMsg(statusId, 'loading', 'La IA está buscando los datos del modelo en el catálogo...');
+    const prompt = `Para el equipo "${q.tipo}" se eligió el modelo "${q.modelo}".${q.especificacion ? ' Especificación: ' + q.especificacion + '.' : ''}\nBuscá en los catálogos adjuntos los datos DE ESE MODELO que correspondan a datos de entrada de estas hojas de cálculo (por ejemplo rendimiento, potencia, superficie por módulo, caudal por difusor, dimensiones).\nREGLAS:\n- Solo datos de ESE modelo (en las tablas hay varios: fijate bien la fila o columna).\n- "cita" es una copia textual del catálogo que contiene el número.\n- Si el dato depende de una condición (caudal, presión, profundidad, temperatura), usá la de este diseño y decilo en "condicion"; si el catálogo no la trae, no lo pongas y explicalo en "nota".\n- No estimes, no interpoles y no completes de memoria. Si no hay datos que correspondan, devolvé "datos": [].\n\n${bloqueUnidades}`;
+    const blocks = fuentes.map(e => ({ type: 'text', text: `Documento: ${e.nombre}\n\n${e.texto}` }));
+    const resp = await procesosIAFetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body: JSON.stringify({ model: procesosModelo(), max_tokens: 4000, tools: [PROCESOS_TOOL_DATOS_CALCULO], tool_choice: { type: 'tool', name: PROCESOS_TOOL_DATOS_CALCULO.name }, messages: [{ role: 'user', content: [...blocks, { type: 'text', text: prompt }] }] }) });
+    if (!resp.ok) { const err = await resp.json().catch(() => ({})); throw new Error((err.error && err.error.message) || 'Error de la IA'); }
+    const data = await resp.json(), tu = (data.content || []).find(x => x.type === 'tool_use');
+    if (!tu || data.stop_reason === 'max_tokens') throw new Error('La respuesta de la IA llegó incompleta: probá de nuevo.');
+    const items = [], descartados = [], vistos = new Set();
+    ((tu.input || {}).datos || []).forEach(d => {
+      const u = unidades.find(x => procesosNormTxt(x) === procesosNormTxt(d && d.unidad)), ref = String((d && d.celda) || '').trim().toUpperCase(), info = u && celdas[u].get(ref), valor = Number(d && d.valor);
+      if (!info || !isFinite(valor) || vistos.has(u + ref)) { descartados.push(`${(d && d.unidad) || '?'} ${ref || '?'}: no es un dato de entrada de las hojas de este equipo.`); return; }
+      vistos.add(u + ref);
+      const cita = String(d.cita || '').slice(0, 400), compacta = procesosModCompacto(cita);
+      const doc = compacta.length >= 4 ? (fuentes.find(e => e.nombre === d.documento && procesosModCompacto(e.texto).includes(compacta)) || fuentes.find(e => procesosModCompacto(e.texto).includes(compacta))) : null;
+      const actual = procesosStep2ValorGuardable(info.hf.getCellValue({ sheet: 0, row: info.c.row, col: info.c.col }));
+      const avisos = [], numero = procesosCatNumeroEnCita(valor, cita);
+      if (!doc) avisos.push('No encuentro esa frase en el catálogo: no la des por buena sin verificarla.');
+      if (!numero) avisos.push('El valor no sale de ningún número de la cita.');
+      else if (numero === 'conversion') avisos.push('El valor es una conversión de unidades del número de la cita: revisala.');
+      const um = procesosModTexto(info.c.unidad), enCita = procesosModTexto(cita);
+      if ((/sm3/.test(um) && /nm3/.test(enCita)) || (/nm3/.test(um) && /sm3/.test(enCita))) avisos.push('El catálogo y la celda usan distinta referencia de aire (Nm3 y Sm3, difieren cerca de 7 %): convertí el valor antes de aceptarlo.');
+      if (info.fijada) avisos.push('Esa celda está fijada por vos (🔒).');
+      items.push({ id: 'dc_' + procesosNuevoId(), unidad: u, ref, label: info.c.label, unidadMedida: info.c.unidad || '', actual, valor, cita, documento: doc ? doc.nombre : String(d.documento || ''), condicion: String(d.condicion || '').slice(0, 200), motivo: String(d.motivo || '').slice(0, 300), avisos, igual: procesosIgualV(actual, valor), incluir: !avisos.length });
+    });
+    const sinCelda = ((tu.input || {}).sin_celda || []).slice(0, 12).map(x => ({ dato: String(x.dato || '').slice(0, 200), cita: String(x.cita || '').slice(0, 300) })).filter(x => x.dato);
+    await procesosP3Mutar(p, etapa, e => { e.datosCalc = { filaId, modelo: q.modelo, equipo: q.tipo, items, sinCelda, nota: [String((tu.input || {}).nota || '').slice(0, 600), ...descartados].filter(Boolean).join('\n') }; });
+    if (procesosCurrentProyecto === p) { renderProcesosStepContent(); const card = document.getElementById('procesos-cat-datos'); if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+  } catch (e) { if (procesosCurrentProyecto === p) showMsg(statusId, 'error', '✕ ' + e.message); }
+  finally { _procCatDatosOcupado[filaId] = false; }
+}
+function procesosCatDatoTildar(etapa, id, v) { procesosP3MutarYDibujar(etapa, e => { if (e.datosCalc) e.datosCalc = Object.assign({}, e.datosCalc, { items: e.datosCalc.items.map(i => i.id === id ? Object.assign({}, i, { incluir: !!v }) : i) }); }); }
+function procesosCatDatosCerrar(etapa) { procesosP3MutarYDibujar(etapa, e => { e.datosCalc = null; }); }
+// No cambia ningún cálculo: arma (o suma a) la propuesta de cada unidad en el Paso 2, donde se ve cómo quedan los resultados antes de aplicar
+async function procesosCatDatosAlPaso2(etapa) {
+  const p = procesosCurrentProyecto, statusId = 'procesos-step3-status', dc = procesosP3Etapa(p, etapa).datosCalc; if (!dc) return;
+  const elegidos = dc.items.filter(i => i.incluir && !i.igual); if (!elegidos.length) return;
+  try {
+    procesosStep2ResetIfNeeded(p);
+    if (!procesosStep2State.workbook && !procesosStep2State.loading) await procesosStep2CargarPlanilla();
+    if (!procesosStep2State.workbook) throw new Error('No se pudo leer la planilla del Paso 2.');
+    const hechas = [], afuera = [];
+    for (const u of [...new Set(elegidos.map(i => i.unidad))]) {
+      procesosStep2GetHF(u);
+      const h = (p.diseno_data.hojas || {})[u] || {}, propios = elegidos.filter(i => i.unidad === u);
+      const propuesta = procesosPropuestaArmar(u, h, { reply: `Datos del catálogo para ${dc.modelo} (${dc.equipo}), pedidos desde el Paso 3. Revisá que correspondan a las condiciones del diseño.`, acciones: propios.map(i => ({ tipo: 'set', celda: i.ref, valor: i.valor, motivo: `Catálogo "${i.documento}" (${dc.modelo}): «${i.cita}»${i.condicion ? ' · ' + i.condicion : ''}` })) });
+      const entraron = propios.filter(i => propuesta.items.some(x => x.ref === i.ref));
+      propios.filter(i => !entraron.includes(i)).forEach(i => afuera.push(`${u} ${i.ref}`));
+      if (!entraron.length) continue;
+      propuesta.modoUsuario = true;
+      await procesosStep2GuardarSinDesconfirmar(u, x => { x.propuesta = propuesta; }, p);
+      hechas.push(u);
+    }
+    if (!hechas.length) throw new Error('No se pudo calcular ninguno de esos valores en la planilla.');
+    await procesosP3Mutar(p, etapa, e => { e.datosCalc = null; e.nota = `Los datos quedaron como propuesta en el Paso 2 de: ${hechas.join(', ')}. Todavía no cambió ningún cálculo: abrí la unidad, mirá cómo quedan los resultados y aplicá. Después guardá la unidad, y acá vas a ver qué cambió en los equipos.${afuera.length ? '\nNo entraron: ' + afuera.join(', ') + '.' : ''}`; });
+    if (procesosCurrentProyecto === p) renderProcesosStepContent();
+  } catch (e) { if (procesosCurrentProyecto === p) showMsg(statusId, 'error', '✕ ' + e.message); }
+}
+function procesosCatDatosHtml(p, etapa) {
+  const dc = procesosP3Etapa(p, etapa).datosCalc; if (!dc) return '';
+  const s = procesosP3Attr(etapa), n = dc.items.filter(i => i.incluir && !i.igual).length, num = v => typeof v === 'number' ? String(procesosFormatearNumero(v)) : (v == null || v === '' ? '(vacío)' : String(v));
+  const fila = i => `<label style="display:flex;gap:8px;align-items:flex-start;border-top:1px solid var(--border);padding:7px 0;margin:0;font-size:12.5px;font-weight:400">
+    ${i.igual ? '<span style="color:var(--green);width:16px">✓</span>' : `<input type="checkbox" style="width:auto;margin-top:2px" ${i.incluir ? 'checked' : ''} onchange="procesosCatDatoTildar('${s}','${i.id}',this.checked)" />`}
+    <span style="flex:1"><b>${esc(i.unidad)} · ${esc(i.label)}</b> <span style="font-family:monospace;font-size:10.5px;color:var(--text3)">${esc(i.ref)}</span><br>${i.igual ? `La hoja ya usa ${esc(num(i.actual))} ${esc(i.unidadMedida)}.` : `En la hoja: ${esc(num(i.actual))} → <b>catálogo: ${esc(num(i.valor))} ${esc(i.unidadMedida)}</b>`}
+    <div class="hint" style="margin:0">«${esc(i.cita)}» — ${esc(i.documento)}${i.condicion ? ' · ' + esc(i.condicion) : ''}</div>${i.motivo ? `<div class="hint" style="margin:0">${esc(i.motivo)}</div>` : ''}${i.avisos.map(a => `<div style="color:#b8860b">⚠ ${esc(a)}</div>`).join('')}</span></label>`;
+  return `<div id="procesos-cat-datos" class="card" style="margin:8px 0;border:2px solid var(--blue)"><div class="card-label">↩ Datos del catálogo para el cálculo — ${esc(dc.equipo)} · ${esc(dc.modelo)}</div>
+    <p class="hint" style="margin:0 0 4px">Antes de aceptar, abrí el catálogo y confirmá que cada número sea de este modelo y de la condición del diseño: las tablas traen varios.</p>
+    ${dc.items.length ? dc.items.map(fila).join('') : '<p class="hint">No encontró en el catálogo datos de este modelo que correspondan a celdas de la hoja.</p>'}
+    ${dc.sinCelda.length ? `<details style="margin-top:6px"><summary style="cursor:pointer;font-size:12.5px">Otros datos del modelo que la hoja no pide (${dc.sinCelda.length})</summary>${dc.sinCelda.map(x => `<div style="font-size:12px;padding:2px 0">• ${esc(x.dato)}${x.cita ? ` <span class="hint" style="margin:0">«${esc(x.cita)}»</span>` : ''}</div>`).join('')}</details>` : ''}
+    ${dc.nota ? `<div class="hint" style="white-space:pre-wrap;margin-top:6px">${esc(dc.nota)}</div>` : ''}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">${dc.items.some(i => !i.igual) ? `<button class="btn btn-green btn-sm" style="width:auto" ${n ? '' : 'disabled'} onclick="procesosCatDatosAlPaso2('${s}')">→ Llevar lo tildado al Paso 2 (${n})</button>` : ''}<button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosCatDatosCerrar('${s}')">Cerrar</button></div></div>`;
+}
+
 // ═══ Procesos IA · Paso 3: la lista de equipos sale de lo definido en el Paso 2 (como DATOS, no solo como texto para la IA) ═══
 // Cada equipo traído queda vinculado (equipo.p2 = { clave, foto }): MAIA compara en vivo con el Paso 2 y avisa si algo cambió.
 // Cantidad y capacidades de un equipo vinculado vienen del Paso 2: la IA, al completar, no las toca; si el chat las quiere cambiar, queda como cambio SIN tildar.
@@ -17119,12 +17588,20 @@ function procesosP2Items(p) {
       items.set(it.clave, it);
     });
   });
+  const yaEsta = {};
+  Object.entries((p.equipos_data && p.equipos_data.etapas) || {}).forEach(([n, e]) => (e.equipos || []).forEach(q => { if (q.p2) yaEsta[q.p2.clave] = n; }));
+  const etapaDeUnidad = u => { const h = hojas[u] || {}; return h.tipo === 'auxiliar' && h.etapaAsociada ? h.etapaAsociada : u; };
   procesosServicios(p).forEach(s => {
     const calc = procesosServicioCalcular(p, s); if (!calc.consumos.length) return;
     const unidades = [...new Set(calc.consumos.map(c => c.unidad))];
     const nombres = [...new Set(calc.consumos.map(c => String(c.eq.nombre || '').trim()).filter(Boolean))];
-    const donde = unidades.map(u => procesosP2EtapaDe(p, u, etapas)).find(Boolean);
-    if (!donde) { huerfanos.push(`Grupo "${s.nombre}": ninguna de las unidades que lo usan está confirmada en el Paso 2.`); return; }
+    const actual = yaEsta['g:' + s.id], sigue = !!actual && unidades.some(u => etapaDeUnidad(u) === actual);
+    const donde = sigue ? (etapas.includes(actual) ? actual : null) : unidades.map(u => procesosP2EtapaDe(p, u, etapas)).find(Boolean);
+    if (!donde) {
+      huerfanos.push(sigue ? `Grupo "${s.nombre}": está en la lista de "${actual}", que ahora está sin confirmar en el Paso 2. No se ofrece en otra etapa para no duplicarlo.` : `Grupo "${s.nombre}": ninguna de las unidades que lo usan está confirmada en el Paso 2.`);
+      if (sigue) unidades.forEach(u => { const d = procesosP2EtapaDe(p, u, etapas); if (d && d !== actual) { const l = enOtra[d] = enOtra[d] || []; if (!l.some(x => x.clave === 'g:' + s.id)) l.push({ clave: 'g:' + s.id, grupo: s.nombre, etapa: actual, nombres, clase: s.clase }); } });
+      return;
+    }
     unidades.forEach(u => { const d = procesosP2EtapaDe(p, u, etapas); if (d && d !== donde) { const l = enOtra[d] = enOtra[d] || []; if (!l.some(x => x.clave === 'g:' + s.id)) l.push({ clave: 'g:' + s.id, grupo: s.nombre, etapa: donde, nombres, clase: s.clase }); } });
     // el nombre automático ("Soplantes — grupo 1") no sirve para la propuesta: se usa el de los equipos que lo componen
     const nombre = /\s*—\s*grupo \d+$/i.test(s.nombre) && nombres.length && nombres.length <= 3 ? nombres.join(' / ') : s.nombre;
@@ -17285,7 +17762,10 @@ function procesosP3NombreOk(etapa, filaId) { procesosP3MutarYDibujar(etapa, e =>
 const procesosP3Item = o => Object.assign({ pid: 'pr_' + procesosNuevoId(), avisos: [], incluir: true }, o);
 // Advertencias que dependen de la fila actual: lo que toca datos que vienen del Paso 2
 function procesosP3AvisosItem(fila, item) {
-  const out = (item.avisos || []).slice(), f = fila && fila.p2 && fila.p2.foto; if (!f) return out;
+  const out = (item.avisos || []).slice(), f = fila && fila.p2 && fila.p2.foto;
+  const modeloNuevo = item.k === 'agregar' ? item.fila.modelo : item.k === 'editar' && item.cambios && item.cambios.modelo !== (fila && fila.modelo) ? item.cambios.modelo : '';
+  if (modeloNuevo) { const c = procesosCatEstado(); if (c.estado === 'listo' && !procesosModeloUbicar(modeloNuevo, c.entradas).nivel) out.push(PROC_CAT_SIN_VERIFICAR); }
+  if (!f) return out;
   if (item.k === 'quitar') out.push('Está definido en el Paso 2: si lo quitás acá, las dos listas quedan distintas.');
   if (item.k === 'editar') {
     const c = item.cambios || {};
@@ -17303,10 +17783,14 @@ const procesosP3Limpio = cambios => { const c = {}; PROC_P3_CAMPOS.forEach(k => 
 function procesosP3SumarItems(previos, nuevos) {
   let lista = (previos || []).map(i => Object.assign({}, i));
   nuevos.forEach(i => {
-    const prop = i.filaId && lista.find(x => x.k === 'agregar' && x.fila.id === i.filaId);
-    if (prop) { if (i.k === 'quitar') lista = lista.filter(x => x !== prop); else if (i.k === 'editar') prop.fila = Object.assign({}, prop.fila, i.cambios); return; }
+    const prop = i.k !== 'modelo' && i.filaId && lista.find(x => x.k === 'agregar' && x.fila.id === i.filaId);
+    if (prop) {
+      if (i.k === 'quitar') lista = lista.filter(x => x !== prop && !(x.k === 'modelo' && x.filaId === i.filaId));
+      else if (i.k === 'editar') { prop.fila = Object.assign({}, prop.fila, i.cambios); if (i.cambios.modelo) lista = lista.filter(x => !(x.k === 'modelo' && x.filaId === i.filaId)); }
+      return;
+    }
     const igual = i.filaId && lista.find(x => x.filaId === i.filaId && x.k === i.k);
-    if (igual) { if (i.k === 'editar') { igual.cambios = Object.assign({}, igual.cambios, i.cambios); igual.incluir = i.incluir; } return; }
+    if (igual) { if (i.k === 'editar') { igual.cambios = Object.assign({}, igual.cambios, i.cambios); igual.incluir = i.incluir; if (i.fuente) igual.fuente = i.fuente; } else if (i.k === 'modelo') Object.assign(igual, { modelo: i.modelo, fuente: i.fuente, avisos: i.avisos, incluir: i.incluir }); return; }
     lista.push(i);
   });
   return lista;
@@ -17317,7 +17801,8 @@ function procesosP3AplicarItems(e, items) {
     if (i.k === 'agregar') { equipos.push(i.fila); hubo++; return; }
     const q = equipos.find(x => x.id === i.filaId); if (!q) return;
     if (i.k === 'quitar') { if (q.p2) desc.add(q.p2.clave); equipos = equipos.filter(x => x !== q); hubo++; return; }
-    equipos = equipos.map(x => x === q ? Object.assign({}, q, procesosP3Limpio(i.cambios)) : x); hubo++;
+    const cambios = i.k === 'modelo' ? { modelo: i.modelo } : procesosP3Limpio(i.cambios);
+    equipos = equipos.map(x => x === q ? Object.assign({}, q, cambios, i.fuente && cambios.modelo ? { fuente: i.fuente } : {}) : x); hubo++;
   });
   e.equipos = equipos; e.descartadosP2 = [...desc]; if (hubo) e.confirmada = false;
   return hubo;
@@ -17466,16 +17951,17 @@ async function procesosP3Completar(etapa) {
       const conModelo = await procesosStep3MatchCatalogo(etapa, vista, valores, lista || []);
       conModelo.forEach((m, k) => {
         if (!m.modelo || vista[k].modelo) return;
-        if (k >= filas.length) { agregadas[k - filas.length].modelo = m.modelo; return; }
+        if (k >= filas.length) { agregadas[k - filas.length].modelo = m.modelo; agregadas[k - filas.length].fuente = m.fuente; return; }
         let i = items.find(z => z.k === 'editar' && z.filaId === filas[k].id);
         if (!i) { i = procesosP3Item({ k: 'editar', filaId: filas[k].id, cambios: {}, nombre: filas[k].tipo }); items.push(i); }
-        i.cambios.modelo = m.modelo;
+        i.cambios.modelo = m.modelo; i.fuente = m.fuente;
       });
     } catch (eCat) { console.warn('No se pudo buscar en catálogo:', eCat.message); _procesosStep3MatchInfo[etapa] = { estado: 'error', error: eCat.message }; }
     const catalogo = procesosStep3MatchNotaTxt(etapa);
     const consultas = (r.consultas || []).filter(c => c && c.pregunta).slice(0, 4).map(c => ({ id: 'co_' + procesosNuevoId(), texto: String(c.pregunta).slice(0, 400), filaId: filas.some(q => q.id === c.id_equipo) ? c.id_equipo : null, opciones: (c.opciones || []).slice(0, 4).map(o => String(o).slice(0, 80)) }));
     const nota = [r.resumen ? String(r.resumen).slice(0, 600) : '', ...notas, catalogo ? 'Catálogos: ' + catalogo : ''].filter(Boolean).join('\n') || (items.length ? '' : 'La IA no encontró nada para completar.');
-    await procesosP3Entregar(p, etapa, items, { nota, consultas, completadoIA: true });
+    await procesosCatListos();
+    await procesosP3Entregar(p, etapa, procesosP3SepararModelos(items), { nota, consultas, completadoIA: true });
     if (procesosCurrentProyecto === p) renderProcesosStepContent();
   } finally { _procesosP3Ocupado[etapa] = false; }
 }
@@ -17551,10 +18037,13 @@ function procesosP3PropuestaHtml(p, etapa) {
   const filaItem = i => {
     const q = i.filaId && e.equipos.find(z => z.id === i.filaId), avisos = procesosP3AvisosItem(q, i);
     let cuerpo = '';
-    if (i.k === 'agregar') cuerpo = `<b>+ Agregar ${esc(String(i.fila.cantidad))} × ${esc(i.fila.tipo)}</b>${['especificacion', 'modelo', 'justificacion'].filter(k => i.fila[k]).map(k => `<div class="hint" style="margin:0">${nombresCampo[k]}: ${esc(i.fila[k])}</div>`).join('')}`;
+    const fuenteDe = (m, f) => { const t = m && procesosCatFuenteTxt(m, f); return t ? `<div class="hint" style="margin:0">${esc(t.txt)}</div>` : ''; };
+    const enPropuesta = !q && i.k === 'modelo' && e.propuesta.items.find(z => z.k === 'agregar' && z.fila.id === i.filaId);
+    if (i.k === 'modelo') cuerpo = q || enPropuesta ? `<b>⚙ Modelo para ${esc((q || enPropuesta.fila).tipo)}:</b> ${esc(i.modelo)}` : `<span class="hint" style="margin:0">${esc(i.nombre || '')}: ese equipo ya no está en la lista (no se aplica).</span>`;
+    else if (i.k === 'agregar') cuerpo = `<b>+ Agregar ${esc(String(i.fila.cantidad))} × ${esc(i.fila.tipo)}</b>${['especificacion', 'modelo', 'justificacion'].filter(k => i.fila[k]).map(k => `<div class="hint" style="margin:0">${nombresCampo[k]}: ${esc(i.fila[k])}</div>`).join('')}${fuenteDe(i.fila.modelo, i.fila.fuente)}`;
     else if (!q) cuerpo = `<span class="hint" style="margin:0">${esc(i.nombre || '')}: ese equipo ya no está en la lista (no se aplica).</span>`;
     else if (i.k === 'quitar') cuerpo = `<b>− Quitar ${esc(String(q.cantidad))} × ${esc(q.tipo)}</b>`;
-    else cuerpo = `<b>✎ ${esc(q.tipo)}</b>${Object.entries(i.cambios).map(([k, v]) => `<div style="margin:0"><span class="hint" style="margin:0">${nombresCampo[k] || k}:</span> <s style="color:var(--text2)">${esc(String(q[k] == null || q[k] === '' ? '(vacío)' : q[k]))}</s> → ${esc(String(v === '' ? '(vacío)' : v))}</div>`).join('')}`;
+    else cuerpo = `<b>✎ ${esc(q.tipo)}</b>${Object.entries(i.cambios).map(([k, v]) => `<div style="margin:0"><span class="hint" style="margin:0">${nombresCampo[k] || k}:</span> <s style="color:var(--text2)">${esc(String(q[k] == null || q[k] === '' ? '(vacío)' : q[k]))}</s> → ${esc(String(v === '' ? '(vacío)' : v))}</div>`).join('')}${fuenteDe(i.cambios.modelo, i.fuente)}`;
     return `<label style="display:flex;gap:8px;align-items:flex-start;border-top:1px solid var(--border);padding:7px 0;margin:0;font-size:12.5px;font-weight:400"><input type="checkbox" style="width:auto;margin-top:2px" ${i.incluir ? 'checked' : ''} onchange="procesosP3PropuestaTildar('${s}','${i.pid}',this.checked)" /><span style="flex:1">${cuerpo}${avisos.map(a => `<div style="color:#b8860b">⚠ ${esc(a)}</div>`).join('')}</span></label>`;
   };
   const n = e.propuesta.items.filter(i => i.incluir).length;
@@ -17586,7 +18075,9 @@ function procesosNuevoId() { return 'eq_' + Date.now().toString(36) + Math.rando
 // pendientes" en Cfg Procesos IA), nunca dispara una transcripción nueva
 // en medio de un click de "Sugerir equipos"/chat (antes sí lo hacía, y con
 // varios catálogos sin cachear se sentía como que la app se colgaba).
-async function procesosStep3GetEquiposBlocks(contextoTexto, proveedoresPreferidos) {
+async function procesosStep3GetEquiposBlocks(contextoTexto, proveedoresPreferidos, etapa) {
+  const elegidos = await procesosCatBloquesElegidos(etapa);
+  if (elegidos) return elegidos;
   return await procesosObtenerBibliografiaRelevante(['equipos'], contextoTexto, true, proveedoresPreferidos);
 }
 // Unión de los proveedores preferidos de una lista de equipos ya armados
@@ -17739,6 +18230,7 @@ function procesosStep3Html(p) {
     <p class="hint" style="margin:6px 0 10px">Para cada unidad/etapa definida en el Paso 2, definí los equipos necesarios (bombas, sopladores, tableros, etc.) — pedile a la IA que sugiera en base al diseño y a proyectos de referencia, o armalos a mano.</p>
     ${procesosP3ModoHtml(p)}
     ${procesosP3ResumenHtml(p, est)}
+    ${procesosCatTarjetaHtml(p, null)}
     <button class="btn btn-secondary btn-sm" onclick="procesosStep3SugerirTodas()" style="margin-bottom:8px">${est.hay ? '✦ Completar / sugerir todas las etapas con IA' : '✦ Sugerir equipos de todas las etapas'}</button>
     <div id="procesos-step3-status-batch"></div>
     ${etapas.map(filaEtapa).join('')}
@@ -22612,6 +23104,7 @@ function procesosStep3EtapaPanelHtml(nombreEtapa) {
       <button class="btn btn-secondary btn-sm" onclick="procesosStep3MensajeProveedorAbrir('${safe}','${eq.id}')" title="Armar el mensaje / pedido de cotización para el proveedor${eq.mensajeProveedor ? ' (ya hay uno guardado)' : ''}">✉ Proveedor${eq.mensajeProveedor ? ' ●' : ''}</button>
       <button class="btn btn-secondary btn-sm" onclick="procesosStep3EliminarEquipo('${safe}','${eq.id}')" title="Quitar">✕</button>
       ${procesosP3FilaExtraHtml(p, nombreEtapa, eq, est)}
+      ${procesosCatFuenteHtml(p, nombreEtapa, eq)}
     </div>`;
 
   return `
@@ -22625,9 +23118,11 @@ function procesosStep3EtapaPanelHtml(nombreEtapa) {
       ${!plantillaMatch && !h.libre ? `<p class="hint" style="margin-bottom:8px">⚠ No hay una etapa configurada en Cfg Procesos IA &gt; Plantilla de equipos por etapa que coincida con "${esc(nombreEtapa)}" — agregala ahí para poder autocompletar y para que "Sugerir equipos con IA" funcione en esta etapa.</p>` : ''}
       <div id="procesos-step3-status"></div>
       ${procesosP3DelPaso2Html(p, nombreEtapa, est)}
+      ${procesosCatTarjetaHtml(p, nombreEtapa)}
       <button class="btn btn-primary btn-sm" onclick="procesosStep3SugerirEquipos('${safe}')">${delPaso2 ? '✦ Completar la lista con IA' : '✦ Sugerir equipos con IA'}</button>
       ${delPaso2 ? '<span class="hint" style="margin-left:8px">Completa datos, busca modelos, propone lo que falta y pregunta. No cambia las cantidades ni los caudales del Paso 2.</span>' : ''}
       ${procesosP3PropuestaHtml(p, nombreEtapa)}
+      ${procesosCatDatosHtml(p, nombreEtapa)}
       <div class="gap"></div>
       <label>Equipos</label>
       ${datalistHtml}
@@ -23162,7 +23657,9 @@ async function procesosP3GuardarSugerencia(p, nombreEtapa, nuevos) {
     return;
   }
   const items = actuales.map(q => procesosP3Item({ k: 'quitar', filaId: q.id, nombre: q.tipo })).concat(nuevos.map(f => { const r = x && procesosP3Repetido(f.tipo, [], x); return procesosP3Item({ k: 'agregar', fila: f, avisos: r ? [r.txt] : [], incluir: !r }); }));
-  await procesosP3Mutar(p, nombreEtapa, e => { e.propuesta = { items, nota: [actuales.length ? 'Lista nueva para reemplazar la actual.' : 'Lista sugerida.', ...notas].join('\n') }; });
+  await procesosCatListos();
+  const separados = procesosP3SepararModelos(items);
+  await procesosP3Mutar(p, nombreEtapa, e => { e.propuesta = { items: separados, nota: [actuales.length ? 'Lista nueva para reemplazar la actual.' : 'Lista sugerida.', ...notas].join('\n') }; });
 }
 // Corre "Sugerir equipos" para todas las etapas confirmadas del Paso 2, en
 // orden, una por una (no en paralelo — cada llamada puede tardar, y así el
@@ -23216,6 +23713,7 @@ async function procesosStep3SugerirTodas() {
 let _procesosStep3MatchInfo = {};
 function procesosStep3MatchNotaTxt(nombre) {
   const i = _procesosStep3MatchInfo[nombre]; if (!i) return '';
+  if (i.estado === 'sin_catalogo' && procesosCatElegidos(procesosCurrentProyecto, nombre).length) return 'sin modelos: los catálogos que elegiste para esta etapa no tienen texto disponible (procesalos o cambiá la selección).';
   if (i.estado === 'sin_catalogo') return 'sin modelos: no hay catálogos ni fichas de equipos para esta etapa en Cfg Procesos IA (documentos de categoría Equipos) y el cliente no nombró marcas.';
   if (i.estado === 'error') return 'sin modelos: falló la búsqueda en catálogos (' + i.error + '). Podés cargarlos a mano o por el chat de la etapa.';
   if (i.estado === 'sin_equipos') return '';
@@ -23225,7 +23723,7 @@ function procesosStep3MatchNotaTxt(nombre) {
 async function procesosStep3MatchCatalogo(nombreEtapa, equipos, valoresEtapa, plantillaEquipos) {
   const p = procesosCurrentProyecto;
   const proveedoresPreferidos = procesosStep3ProveedoresDeEquipos(plantillaEquipos, equipos);
-  const equiposBlocks = await procesosStep3GetEquiposBlocks(`Proyecto: ${p.nombre}${p.cliente?' — Cliente: '+p.cliente:''}\nEtapa/unidad: ${nombreEtapa}\nValores de diseño de esta etapa:\n${valoresEtapa || '(sin valores)'}`, proveedoresPreferidos);
+  const equiposBlocks = await procesosStep3GetEquiposBlocks(`Proyecto: ${p.nombre}${p.cliente?' — Cliente: '+p.cliente:''}\nEtapa/unidad: ${nombreEtapa}\nValores de diseño de esta etapa:\n${valoresEtapa || '(sin valores)'}`, proveedoresPreferidos, nombreEtapa);
   const marcasCliente = procesosMarcasEquiposTxt(p);
   if (!equipos.length) { _procesosStep3MatchInfo[nombreEtapa] = { estado: 'sin_equipos' }; return equipos; }
   if (!equiposBlocks.length && !marcasCliente) { _procesosStep3MatchInfo[nombreEtapa] = { estado: 'sin_catalogo' }; return equipos; }       // sin catálogos, igual se intenta si el cliente nombró marcas o modelos
@@ -23238,20 +23736,22 @@ async function procesosStep3MatchCatalogo(nombreEtapa, equipos, valoresEtapa, pl
   const DEFAULT_TEMPLATE_STEP3_MATCH = `Esta es la lista de equipos ya definida (genérica, sin marca) para la etapa "{{nombreEtapa}}":\n{{listado}}\n\nRevisá los catálogos/fichas técnicas adjuntos: para cada ítem de la lista que tenga un producto puntual (marca/modelo) que lo satisfaga razonablemente, agregalo. Si un ítem tiene "PROVEEDORES PREFERIDOS", buscá primero un producto de alguno de esos proveedores (la marca puede figurar en el nombre del documento o de la carpeta, o dentro del texto); solo si ninguno de los documentos adjuntos tiene un producto de esos proveedores que sirva, podés proponer uno de otra marca que esté en los documentos, e indicalo agregando " (otra marca, no está en los proveedores preferidos)" al final. Si ningún documento adjunto aplica a un ítem, dejalo tal cual (no inventes una marca sin base en los documentos).\n\nRespondé SOLO con JSON válido (sin backticks ni texto extra), con esta forma exacta, un elemento por cada ítem de la lista EN EL MISMO ORDEN (repetí el número): {"equipos":[{"numero":1,"marca_modelo":"Marca X — Modelo Y" o null}]}`;
   const template = await procesosPromptText('step3_match_catalogo', DEFAULT_TEMPLATE_STEP3_MATCH);
   const prompt = procesosPromptFill(template, { nombreEtapa, listado, marcasTxt: marcasCliente ? marcasCliente + 'Si un ítem de la lista coincide con una marca o modelo que pidió el cliente, usalo con PRIORIDAD sobre los preferidos y los catálogos (aunque no figure en ellos), tal como lo escribió el cliente. Para los demás ítems seguí las reglas de arriba.\n\n' : '' });
+  const pedirFuente = '\n\nAdemás, en cada elemento que tenga marca_modelo agregá "documento": el nombre EXACTO del documento adjunto (el que figura después de "Documento: ") de donde lo sacaste, o null si es la marca que pidió el cliente y no está en ningún adjunto.';
   const resp = await procesosIAFetch('https://api.anthropic.com/v1/messages', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-    body: JSON.stringify({ model: procesosModelo(), max_tokens: 2000, messages: [{ role: 'user', content: [...equiposBlocks.map(x=>x.block), { type: 'text', text: prompt }] }] })
+    body: JSON.stringify({ model: procesosModelo(), max_tokens: 3000, messages: [{ role: 'user', content: [...equiposBlocks.map(x=>x.block), { type: 'text', text: prompt + pedirFuente }] }] })
   });
   if (!resp.ok) { const errBody = await resp.json().catch(() => ({})); throw new Error(errBody.error?.message || 'Error de la IA'); }
   const data = await resp.json();
   const text = data.content?.find(c => c.type === 'text')?.text || '{}';
   const parsed = JSON.parse(text.replace(/```json|```/g, '').trim());
-  const porNumero = {};
-  (parsed.equipos || []).forEach(x => { if (x.numero) porNumero[x.numero] = x.marca_modelo; });
+  const porNumero = {}, docDe = {};
+  const adjuntos = new Set(equiposBlocks.map(x => x.nombre));
+  (parsed.equipos || []).forEach(x => { if (x.numero) { porNumero[x.numero] = x.marca_modelo; if (adjuntos.has(x.documento)) docDe[x.numero] = x.documento; } });
   const conModelo = equipos.map((eq, i) => {
     const marcaModelo = porNumero[i+1];
     if (!marcaModelo) return eq;
-    return Object.assign({}, eq, { modelo: marcaModelo });
+    return Object.assign({}, eq, { modelo: marcaModelo, fuente: { modelo: marcaModelo, doc: docDe[i+1] || '' } });
   });
   _procesosStep3MatchInfo[nombreEtapa] = { estado: 'ok', docs: equiposBlocks.map(x => x.nombre).filter(Boolean), marcados: conModelo.filter(e => e.modelo).length, total: conModelo.length };
   return conModelo;
@@ -23309,7 +23809,7 @@ async function procesosStep3ChatSend(nombreEtapa, msgDirecto) {
     await procesosEquiposPlantillaCargar();
     const plantillaMatch = procesosEquiposPlantillaDeEtapa(nombreEtapa);
     const proveedoresPreferidos = procesosStep3ProveedoresDeEquipos(plantillaMatch ? plantillaMatch.equipos : [], ePrev.equipos);
-    const equiposBlocks = await procesosStep3GetEquiposBlocks(`Proyecto: ${p.nombre}${p.cliente?' — Cliente: '+p.cliente:''}\nEtapa/unidad: ${nombreEtapa}\nValores de diseño de esta etapa:\n${valoresEtapa || '(sin valores)'}\nPedido del usuario: ${msg}`, proveedoresPreferidos);
+    const equiposBlocks = await procesosStep3GetEquiposBlocks(`Proyecto: ${p.nombre}${p.cliente?' — Cliente: '+p.cliente:''}\nEtapa/unidad: ${nombreEtapa}\nValores de diseño de esta etapa:\n${valoresEtapa || '(sin valores)'}\nPedido del usuario: ${msg}`, proveedoresPreferidos, nombreEtapa);
     const archivosProyectoBlocks = await procesosProyectoArchivosBlocks(`Proyecto: ${p.nombre}${p.cliente?' — Cliente: '+p.cliente:''}\nEtapa/unidad: ${nombreEtapa}\nValores de diseño de esta etapa:\n${valoresEtapa || '(sin valores)'}\nPedido del usuario: ${msg}`);
     const historialTxt = historialPrevio ? 'Conversación previa sobre esta etapa:\n' + historialPrevio + '\n\n' : '';
     const equiposDocTxt = equiposBlocks.length
@@ -23324,6 +23824,7 @@ async function procesosStep3ChatSend(nombreEtapa, msgDirecto) {
     const DEFAULT_TEMPLATE_STEP3_CHAT = `Estás ayudando a definir los equipos de la etapa/unidad "{{nombreEtapa}}" de un proyecto de tratamiento de efluentes.\n\nValores de diseño de esta etapa:\n{{valoresEtapa}}\n\nEquipos actualmente cargados para esta etapa:\n{{listado}}\n\n{{historialTxt}}{{equiposDocTxt}}{{archivosProyectoTxt}}{{plantillaChatTxt}}{{reglasChatTxt}}{{chatGeneralTxt}}Mensaje del usuario: "{{msg}}"\n\nRespondé SOLO con JSON válido (sin backticks ni texto extra), con esta forma exacta:\n{"reply":"...respuesta conversacional breve en español...","acciones":[{"tipo":"agregar","equipo":{"tipo":"...","cantidad":1,"especificacion":"...","modelo":"Marca — Modelo (solo si hay uno concreto en los catálogos adjuntos, si no vacío)","justificacion":"..."}},{"tipo":"editar","id":"eq_xxx","cambios":{"cantidad":2}},{"tipo":"eliminar","id":"eq_xxx"}]}\n\nUsá "agregar" para sumar un equipo nuevo a la lista, "editar" para modificar campos de un equipo existente (por su id, cambiando solo los campos que correspondan), y "eliminar" para sacarlo. Si el usuario solo pregunta o pide una explicación sin pedir cambios, devolvé "acciones":[].`;
     const templateStep3Chat = await procesosPromptText('step3_chat', DEFAULT_TEMPLATE_STEP3_CHAT);
     await procesosEquiposPreparar(p);
+    try { await procesosCatListos(); } catch (eCat) { console.warn('No se pudieron leer los catálogos:', eCat.message); }
     const consulta = procesosModoConsulta(p);
     const extraChatTxt = (procesosP2Listo(p) ? procesosEquiposPaso2Txt(p, nombreEtapa) : '')
       + ((ePrev.equipos || []).some(e => e.p2) ? '\nLos equipos marcados [DEL PASO 2] los definió el diseñador: no cambies su cantidad, sus caudales ni sus presiones, ni los elimines, salvo que te lo pida expresamente.\n' : '')
