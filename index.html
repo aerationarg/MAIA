@@ -448,7 +448,7 @@
     <div class="login-card">
       <div class="login-logo">
         <img src="icons/logo-aeration.png" alt="Aeration Argentina" />
-        <h1>MAIA <span id="maia-build-label">v.0</span></h1>
+        <h1>MAIA <span id="maia-build-label">v.1</span></h1>
         <p>Manejo de Aeration con IA</p>
       </div>
       <div id="login-error" class="login-error" style="display:none"></div>
@@ -505,7 +505,7 @@
       <img src="icons/logo-aeration.png" alt="Aeration" class="sidebar-logo" id="sidebar-logo-img" />
       <div class="sidebar-header-row">
         <div class="sidebar-header-text">
-          <h1>MAIA <span id="maia-build-label">v.0</span></h1>
+          <h1>MAIA <span id="maia-build-label">v.1</span></h1>
           <p>Manejo de Aeration con IA</p>
         </div>
         <button class="sidebar-toggle desktop-only" onclick="toggleSidebar()" title="Colapsar/expandir"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>
@@ -17060,6 +17060,173 @@ async function procesosStep2ChequearCumplimiento(model, hf) {
 }
 
 // ── Paso 3: etapas y equipos ────────────────────────────
+// ═══ Procesos IA · Foto de un equipo elegida a mano (Paso 3) para la propuesta ═══
+// La persona recorta la foto del catálogo (o elige un archivo) y la pega: nada se extrae ni se elige solo. Se guarda en la biblioteca de propuestas,
+// queda vinculada a la fila (equipo.foto = { id, ruta, modelo }) y al armar el Word va bajo su etapa en "Etapas de proceso", como "Imagen de referencia".
+const PROC_FOTO_ORIGEN = 'foto de equipo';   // marca en la biblioteca: la selección automática de fotos no las usa, solo van donde se eligieron
+let _procFoto = null;   // panel abierto: { etapa, filaId, dato, msg, error, ocupado }
+const procesosFotoFila = () => _procFoto && procesosP3Etapa(procesosCurrentProyecto, _procFoto.etapa).equipos.find(q => q.id === _procFoto.filaId);
+function procesosFotoAbrir(etapa, filaId) {
+  _procFoto = (_procFoto && _procFoto.filaId === filaId) ? null : { etapa, filaId, dato: null, msg: '', error: false, ocupado: false };
+  renderProcesosStepContent();
+  if (!_procFoto) return;
+  // para el enlace al catálogo y para ofrecer una foto ya guardada de ese modelo (si algo de esto falla, igual se puede pegar la foto)
+  Promise.all([procesosCatListos().catch(() => {}), propImagenesCargar(true).catch(() => {})]).then(() => { if (_procFoto && _procFoto.filaId === filaId) renderProcesosStepContent(); });
+}
+function procesosFotoDecir(msg, error) { if (!_procFoto) return; _procFoto.msg = msg; _procFoto.error = !!error; renderProcesosStepContent(); }
+// La imagen pegada o elegida queda en vista previa: no se guarda hasta confirmar
+async function procesosFotoRecibir(blob) {
+  const f = _procFoto; if (!f || !blob) return;
+  if (!/^image\//.test(blob.type || '')) return procesosFotoDecir('Eso no es una imagen.', true);
+  if (blob.size > 20 * 1024 * 1024) return procesosFotoDecir('La imagen pesa más de 20 MB: recortala más chica.', true);
+  try {
+    let mime = blob.type, bytes = new Uint8Array(await blob.arrayBuffer());
+    if (!/^image\/(png|jpeg|gif)$/.test(mime)) {   // el Word no admite otros formatos (ej. webp): se pasa a PNG
+      const img = await createImageBitmap(blob), cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height; cv.getContext('2d').drawImage(img, 0, 0);
+      mime = 'image/png'; bytes = propBase64ABytes(cv.toDataURL(mime).split(',')[1]);
+    }
+    const dato = await propPrepararImagen(mime, bytes);
+    if (!(dato.ancho > 0 && dato.alto > 0)) throw new Error('no se pudo abrir');
+    if (_procFoto !== f) return;
+    f.dato = dato; procesosFotoDecir('');
+  } catch (e) { procesosFotoDecir('No pude leer esa imagen (' + e.message + '). Probá recortarla de nuevo.', true); }
+}
+function procesosFotoPegar(ev) {
+  const it = [...((ev.clipboardData && ev.clipboardData.items) || [])].find(x => x.kind === 'file' && /^image\//.test(x.type));
+  if (!it) return false;
+  ev.preventDefault(); procesosFotoRecibir(it.getAsFile()); return true;
+}
+async function procesosFotoPegarBoton() {
+  try {
+    for (const item of await navigator.clipboard.read()) { const t = item.types.find(x => /^image\//.test(x)); if (t) return procesosFotoRecibir(await item.getType(t)); }
+    procesosFotoDecir('No hay ninguna imagen copiada: recortá la foto con Windows + Shift + S y volvé a probar.', true);
+  } catch (e) { procesosFotoDecir('El navegador no me dejó leer lo copiado: hacé clic en el recuadro y apretá Ctrl + V.', true); }
+}
+// Ctrl+V con el panel abierto, aunque no se haya hecho clic en el recuadro (solo si lo copiado es una imagen)
+if (!window._procFotoPaste) {
+  window._procFotoPaste = true;
+  document.addEventListener('paste', ev => {
+    const panel = document.getElementById('procesos-foto-panel'); if (!_procFoto || !panel || !panel.offsetParent || ev.defaultPrevented) return;
+    const paso = document.getElementById('procesos-step-content');
+    if (ev.target !== document.body && !panel.contains(ev.target) && !(paso && paso.contains(ev.target))) return;   // se está pegando en otro lado de MAIA
+    procesosFotoPegar(ev);
+  });
+}
+async function procesosFotoPonerEnFila(etapa, filaId, foto) { await procesosP3MutarYDibujar(etapa, e => { e.equipos = e.equipos.map(q => { if (q.id !== filaId) return q; const c = Object.assign({}, q, { foto }); if (!foto) delete c.foto; return c; }); }); }
+async function procesosFotoGuardar() {
+  const f = _procFoto, q = procesosFotoFila(), p = procesosCurrentProyecto; if (!f || !f.dato || !q || f.ocupado) return;
+  f.ocupado = true; procesosFotoDecir('Guardando…');
+  let ruta = '';
+  try {
+    ruta = await propImagenSubirStorage(f.dato.mime, f.dato.b64);
+    const modelo = String(q.modelo || '').trim(), nombre = [q.tipo || 'Equipo', modelo].filter(Boolean).join(' — ').slice(0, 140);
+    const res = await supaFetch('/rest/v1/propuesta_imagenes', { method: 'POST', headers: propHeaders({ Prefer: 'return=representation' }), body: JSON.stringify({ empresa: currentEmpresa, nombre, categoria: 'equipo', tags: modelo || q.tipo || '', mime: f.dato.mime, ancho: f.dato.ancho, alto: f.dato.alto, ruta, origen: PROC_FOTO_ORIGEN }) });
+    const filas = res.ok ? await res.json().catch(() => null) : null;
+    if (!Array.isArray(filas) || !filas.length) { const err = res.ok ? {} : await res.json().catch(() => ({})); throw new Error('la biblioteca no la dejó guardar' + (err.message ? ': ' + err.message : ' (puede ser un tema de permisos de tu usuario)')); }
+    const id = filas[0].id;
+    _propBib.datos.set(id, { mime: f.dato.mime, b64: f.dato.b64 });
+    await propImagenesCargar(true).catch(() => {});
+    if (_procFoto === f) _procFoto = null;
+    await procesosFotoPonerEnFila(f.etapa, f.filaId, { id, ruta, modelo });
+  } catch (e) {
+    if (ruta) supaFetch(`/storage/v1/object/propuestas/${ruta}`, { method: 'DELETE', headers: propHeaders() }).catch(() => {});   // no dejar el archivo suelto
+    f.ocupado = false; if (_procFoto === f) procesosFotoDecir('✕ No se pudo guardar: ' + e.message, true);
+  }
+}
+// Fotos de equipos ya guardadas en la biblioteca para este modelo, para no volver a recortarlas
+function procesosFotoSugeridas(q) {
+  const { desig } = procesosModeloPartes(q.modelo), clave = procesosModCompacto(desig); if (clave.length < 3) return [];
+  return ((_propBib && _propBib.imagenes) || []).filter(i => i.categoria === 'equipo' && i.ruta && !(q.foto && q.foto.id === i.id) && procesosModCompacto(String(i.tags || '') + ' ' + i.nombre).includes(clave)).slice(0, 4);
+}
+async function procesosFotoUsar(id) {
+  const f = _procFoto, q = procesosFotoFila(), im = ((_propBib && _propBib.imagenes) || []).find(i => i.id === id); if (!f || !q || !im) return;
+  _procFoto = null; await procesosFotoPonerEnFila(f.etapa, f.filaId, { id, ruta: im.ruta, modelo: String(q.modelo || '').trim() });
+}
+function procesosFotoQuitar(etapa, filaId) { _procFoto = null; procesosFotoPonerEnFila(etapa, filaId, null); }
+function procesosFotoSirve(etapa, filaId) { const q = procesosP3Etapa(procesosCurrentProyecto, etapa).equipos.find(x => x.id === filaId); if (q && q.foto) procesosFotoPonerEnFila(etapa, filaId, Object.assign({}, q.foto, { modelo: String(q.modelo || '').trim() })); }
+const procesosFotoImg = (ruta, alto) => ruta ? `<img src="${esc(propImagenUrl(ruta))}" alt="Foto del equipo" style="max-height:${alto}px;max-width:${alto * 2}px;border:1px solid var(--border);border-radius:4px;background:#fff;vertical-align:middle" />` : '';
+function procesosFotoPanelHtml(etapa, q) {
+  const f = _procFoto, s = procesosP3Attr(etapa), fuente = q.modelo ? procesosCatFuenteTxt(q.modelo, q.fuente) : null, sug = procesosFotoSugeridas(q), d = f.dato;
+  const catalogo = fuente && fuente.entrada ? (fuente.entrada.url ? `<a href="${esc(fuente.entrada.url)}" target="_blank" rel="noopener">Abrir el catálogo de este modelo ↗</a>` : procesosP3Boton(`procesosCatVer('${s}','${procesosP3Attr(fuente.entrada.nombre)}')`, 'Buscar el catálogo de este modelo')) : '<span>Abrí el catálogo desde "📚 Catálogos para esta etapa" (o cualquier foto que tengas).</span>';
+  return `<div id="procesos-foto-panel" style="width:100%;border:2px solid var(--blue);border-radius:8px;padding:10px;margin-top:4px;font-size:12.5px">
+    <b>📷 Foto de ${esc(q.tipo || 'este equipo')} para la propuesta</b>
+    <div style="margin:4px 0">1. ${catalogo}<br>2. Apretá <b>Windows + Shift + S</b> y marcá la foto con el mouse.<br>3. Volvé acá y apretá <b>Ctrl + V</b>.</div>
+    ${sug.length ? `<div style="margin:6px 0;padding:6px 8px;background:var(--surface2);border-radius:6px">Ya hay foto guardada de este modelo:<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:4px">${sug.map(i => `<span style="display:flex;flex-direction:column;gap:3px;align-items:center">${procesosFotoImg(i.ruta, 60)}${procesosP3Boton(`procesosFotoUsar('${i.id}')`, 'Usar esta', i.nombre)}</span>`).join('')}</div></div>` : ''}
+    <div tabindex="0" onpaste="procesosFotoPegar(event)" style="border:2px dashed var(--border);border-radius:8px;padding:12px;text-align:center;min-height:60px;cursor:text">${d ? `<img src="data:${d.mime};base64,${d.b64}" alt="Vista previa" style="max-width:100%;max-height:240px;background:#fff" /><div class="hint" style="margin:4px 0 0">${d.ancho} × ${d.alto} px</div>${d.ancho < 400 ? '<div style="color:#b8860b">⚠ Es chica: en el Word puede verse borrosa. Agrandá el catálogo con el zoom antes de recortar.</div>' : ''}` : '<span class="hint" style="margin:0">Acá aparece la foto al pegarla (Ctrl + V).</span>'}</div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px">${d ? `<button class="btn btn-green btn-sm" style="width:auto" ${f.ocupado ? 'disabled' : ''} onclick="procesosFotoGuardar()">${f.ocupado ? '⏳ Guardando…' : '✓ Usar esta foto'}</button>` : ''}${procesosP3Boton('procesosFotoPegarBoton()', '📋 Pegar')}<label style="margin:0;font-size:12px;font-weight:400;display:flex;gap:4px;align-items:center">o un archivo: <input type="file" accept="image/*" style="font-size:12px;width:auto" onchange="procesosFotoRecibir(this.files[0])" /></label>${q.foto ? procesosP3Boton(`procesosFotoQuitar('${s}','${q.id}')`, 'Quitar la foto actual') : ''}${procesosP3Boton(`procesosFotoAbrir('${s}','${q.id}')`, 'Cerrar')}</div>
+    ${f.msg ? `<div style="margin-top:6px;color:${f.error ? 'var(--red)' : 'var(--text2)'}">${esc(f.msg)}</div>` : ''}</div>`;
+}
+function procesosFotoFilaHtml(etapa, q) {
+  const abierto = !!(_procFoto && _procFoto.filaId === q.id && _procFoto.etapa === etapa), s = procesosP3Attr(etapa);
+  if (!q.foto && !abierto) return '';
+  const cambio = q.foto && String(q.foto.modelo || '') !== String(q.modelo || '').trim();
+  return (q.foto ? `<div style="width:100%;display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;margin-left:62px;color:var(--text2)">${procesosFotoImg(q.foto.ruta, 44)}<span>📷 Esta foto va en la propuesta.</span>${cambio ? `<span style="color:#b8860b">⚠ La elegiste cuando el modelo era "${esc(q.foto.modelo || '(sin modelo)')}": revisá que siga sirviendo.</span>${procesosP3Boton(`procesosFotoSirve('${s}','${q.id}')`, '✓ Sirve igual')}` : ''}</div>` : '') + (abierto ? procesosFotoPanelHtml(etapa, q) : '');
+}
+
+// ── Al armar la propuesta ──
+// Fotos elegidas, por alternativa y etapa
+function procesosFotosElegidas(p) {
+  return procesosAlternativasLista(p).map(a => {
+    const orden = ((a.proy.diseno_data || {}).orden) || [], ed = (a.proy.equipos_data && a.proy.equipos_data.etapas) || {};
+    return { alt: a.id, etiqueta: a.etiqueta, etapas: Object.keys(ed).filter(n => orden.includes(n)).map(n => ({ n, confirmada: !!ed[n].confirmada, titulo: ed[n].tituloCustom || '', fotos: (ed[n].equipos || []).filter(q => q.foto && q.foto.id) })).filter(x => x.fotos.length) };
+  }).filter(a => a.etapas.length);
+}
+// Pone cada foto al final de su etapa en el texto de "Etapas de proceso". En esa etapa saca las fotos de equipos que había elegido la biblioteca (quedan esquemas y demás).
+// Devuelve { texto, puestas, faltan: [{ etiqueta, etapa, motivo }] }
+function procesosFotosAplicarTexto(texto, p) {
+  const pd = p.propuesta_data || {}, nombres = pd.nombres_etapas || {}, elegidas = procesosFotosElegidas(p), faltan = [], hechas = new Set();
+  const varias = procesosAlternativasLista(p).length > 1, biblioteca = (_propBib && _propBib.imagenes) || [];
+  const norm = x => procesosNormTxt(x);
+  const buscar = (alt, titulo) => {
+    for (const a of elegidas) {
+      if (varias && a.alt !== alt) continue;
+      const x = a.etapas.find(e => e.confirmada && !hechas.has(a.alt + '|' + e.n) && [e.n, nombres[e.n], e.titulo].filter(Boolean).some(t => norm(t) === norm(titulo)));
+      if (x) return { a, x };
+    }
+    return null;
+  };
+  const out = []; let alt = '', actual = null, bloque = [], puestas = 0;
+  const cerrar = () => {
+    if (actual) {
+      const { a, x } = actual, ids = [...new Set(x.fotos.map(q => q.foto.id))];
+      const limpio = bloque.filter(l => { const m = PROP_IMG_TOKEN_RE.exec(l.trim()); if (!m) return true; if (ids.includes(m[1])) return false; const im = biblioteca.find(i => i.id === m[1]); return !(im && im.categoria === 'equipo'); });
+      while (limpio.length && !limpio[limpio.length - 1].trim()) limpio.pop();
+      out.push(...limpio, ...ids.map(id => `[[img:${id}|Imagen de referencia]]`));
+      hechas.add(a.alt + '|' + x.n); puestas += ids.length;
+    } else out.push(...bloque);
+    bloque = []; actual = null;
+  };
+  String(texto || '').split('\n').forEach(l => {
+    const t = l.trim();
+    if (/^# |^\[\[\/?(suministro|biblioteca)/.test(t)) { cerrar(); const m = /^# alternativa ([a-z])\b/i.exec(t); if (m) alt = m[1].toUpperCase(); out.push(l); return; }
+    if (t.startsWith('### ')) { cerrar(); actual = buscar(alt, t.slice(4).trim()); if (actual) bloque = [l]; else out.push(l); return; }
+    if (actual) bloque.push(l); else out.push(l);
+  });
+  cerrar();
+  elegidas.forEach(a => a.etapas.forEach(x => {
+    if (!x.confirmada) faltan.push({ etiqueta: varias ? a.etiqueta : '', etapa: x.n, motivo: 'falta guardar los equipos de esa etapa en el Paso 3' });
+    else if (!/^\s*### /m.test(String(texto || ''))) faltan.push({ etiqueta: varias ? a.etiqueta : '', etapa: x.n, motivo: 'todavía no está redactado el texto de "Etapas de proceso" (usá "Generar contenido con IA")' });
+    else if (!hechas.has(a.alt + '|' + x.n)) faltan.push({ etiqueta: varias ? a.etiqueta : '', etapa: x.n, motivo: `no encuentro su título en "Etapas de proceso": tiene que haber una línea "### ${nombres[x.n] || x.titulo || x.n}"` });
+  }));
+  return { texto: out.join('\n'), puestas, faltan };
+}
+// El proyecto tal como se usa para armar el Word (no cambia lo guardado)
+async function procesosFotosProyectoParaWord(p) {
+  const ids = procesosFotosElegidas(p).flatMap(a => a.etapas.flatMap(x => x.fotos.map(q => q.foto.id))); if (!ids.length) return p;
+  try { const l = await propImagenesCargar(); if (ids.some(id => !l.some(i => i.id === id))) await propImagenesCargar(true); } catch (e) { console.warn('No se pudo leer la biblioteca de imágenes:', e.message); }
+  const pd = p.propuesta_data || {}, secs = pd.secciones || {}, sec = secs.etapas_proceso || { texto: '', chat: [] };
+  const r = procesosFotosAplicarTexto(sec.texto, p);
+  return Object.assign({}, p, { propuesta_data: Object.assign({}, pd, { secciones: Object.assign({}, secs, { etapas_proceso: Object.assign({}, sec, { texto: r.texto }) }) }) });
+}
+function procesosFotosPaso4Html(p) {
+  const elegidas = procesosFotosElegidas(p); if (!elegidas.length) return '';
+  const r = procesosFotosAplicarTexto((((p.propuesta_data || {}).secciones || {}).etapas_proceso || {}).texto, p);
+  return `<div class="card" style="margin:8px 0;font-size:12.5px"><div class="card-label">📷 Fotos de equipos elegidas en el Paso 3</div>
+    <p class="hint" style="margin:0 0 6px">Van solas al generar el Word, al final de su etapa en "Etapas de proceso", como "Imagen de referencia". Para sacar una, quitala en la fila del equipo.</p>
+    <div style="display:flex;gap:12px;flex-wrap:wrap">${elegidas.flatMap(a => a.etapas.flatMap(x => x.fotos.map(q => `<span style="display:flex;flex-direction:column;gap:2px;align-items:center;max-width:170px;text-align:center">${procesosFotoImg(q.foto.ruta, 60)}<span class="hint" style="margin:0">${esc((elegidas.length > 1 ? a.etiqueta + ' · ' : '') + x.n)}<br>${esc(q.tipo)}</span></span>`))).join('')}</div>
+    ${r.faltan.map(f => `<div style="color:#b8860b;margin-top:6px">⚠ ${esc((f.etiqueta ? f.etiqueta + ' · ' : '') + f.etapa)}: su foto no va a salir porque ${esc(f.motivo)}.</div>`).join('')}</div>`;
+}
+
 // ═══ Procesos IA · Paso 3: catálogos de equipos (ver, elegir, agregar), de dónde sale cada modelo y datos del catálogo hacia el cálculo ═══
 // Los catálogos son los documentos de categoría "Equipos" de Cfg Procesos IA (archivos o carpetas de SharePoint, con su texto transcripto en la base).
 // Quién subió cada uno y cuándo lo dice SharePoint. La fuente de un modelo NO se le cree a la IA: MAIA lo busca en el texto de los catálogos.
@@ -23129,9 +23296,11 @@ function procesosStep3EtapaPanelHtml(nombreEtapa) {
       <input value="${esc(eq.modelo || '')}" placeholder="Modelo (marca / modelo)" style="flex:1;min-width:150px" ${hov} onchange="procesosStep3SetEquipoCampo('${safe}','${eq.id}','modelo',this.value)" />
       <input value="${esc(eq.justificacion || '')}" placeholder="Justificación" style="flex:2;min-width:200px" ${hov} onchange="procesosStep3SetEquipoCampo('${safe}','${eq.id}','justificacion',this.value)" />
       <button class="btn btn-secondary btn-sm" onclick="procesosStep3MensajeProveedorAbrir('${safe}','${eq.id}')" title="Armar el mensaje / pedido de cotización para el proveedor${eq.mensajeProveedor ? ' (ya hay uno guardado)' : ''}">✉ Proveedor${eq.mensajeProveedor ? ' ●' : ''}</button>
+      <button class="btn btn-secondary btn-sm" onclick="procesosFotoAbrir('${safe}','${eq.id}')" title="${eq.foto ? 'Ver o cambiar la foto que va en la propuesta' : 'Elegir una foto de este equipo para la propuesta (recortada del catálogo)'}">📷 Foto${eq.foto ? ' ●' : ''}</button>
       <button class="btn btn-secondary btn-sm" onclick="procesosStep3EliminarEquipo('${safe}','${eq.id}')" title="Quitar">✕</button>
       ${procesosP3FilaExtraHtml(p, nombreEtapa, eq, est)}
       ${procesosCatFuenteHtml(p, nombreEtapa, eq)}
+      ${procesosFotoFilaHtml(nombreEtapa, eq)}
     </div>`;
 
   return `
@@ -24703,6 +24872,7 @@ function procesosStep4Html(p) {
     <p class="hint" style="margin-top:4px">Redacta las secciones (parámetros, calidad de vuelco, tecnología, etapas), sugiere los datos de la carátula y suma lo de la biblioteca de propuestas: el texto estándar de la tecnología (adaptado a este proyecto) y las fotos de los equipos, de la norma y de obras de referencia — todo en un solo paso. No toca las secciones de términos estándar — esas las podés editar o pedirle ajustes vos, si hace falta.</p>
     <div class="gap"></div>
 
+    ${procesosFotosPaso4Html(p)}
     <label>Datos de la carátula</label>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px">
       ${PROCESOS_PROPUESTA_CAMPOS_CARATULA.map(([campo,label]) => `
@@ -25204,7 +25374,7 @@ async function propReiniciarNumeracionTitulos(zip, doc) {
   if (usados) zip.file('word/numbering.xml', new XMLSerializer().serializeToString(numXml));
 }
 async function procesosStep4ConstruirDoc() {
-  const p = procesosCurrentProyecto;
+  const p = await procesosFotosProyectoParaWord(procesosCurrentProyecto);
   const bytes = await procesosPropuestaObtenerPlantillaBytes();
   const zip = await JSZip.loadAsync(bytes);
   const file = zip.file('word/document.xml');
@@ -25570,7 +25740,7 @@ async function procesosPropuestaAplicarBiblioteca(p, pd) {
   const claves = propTecnologiasDelProyecto(p);
   // Solo imágenes que corresponden a la/s tecnología/s de la propuesta: las obras de referencia tienen que ser de la MISMA tecnología (si no tienen
   // tecnología cargada no se pueden usar); las fotos de equipos/esquemas sin tecnología cargada sirven (son genéricas), las de otra tecnología no.
-  const imagenes = imagenesTodas.filter(i => { const c = propImgCoincideTec(i, claves); return i.categoria === 'referencia' ? c === true : c !== false; });
+  const imagenes = imagenesTodas.filter(i => { if (i.origen === PROC_FOTO_ORIGEN) return false; const c = propImgCoincideTec(i, claves); return i.categoria === 'referencia' ? c === true : c !== false; });
   // Las fotos de equipos van como "Imagen de referencia": el epígrafe de la biblioteca suele nombrar el modelo y la propuesta no tiene que comprometerlo (la foto es solo ilustrativa)
   const pieDe = id => { const i = imagenes.find(x => x.id === id); return i ? (i.categoria === 'equipo' ? 'Imagen de referencia' : (i.pie || i.nombre)) : ''; };
   const idsValidos = new Set(imagenes.map(i => i.id));
