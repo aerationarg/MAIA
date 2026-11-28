@@ -466,7 +466,7 @@
     <div class="login-card">
       <div class="login-logo">
         <img src="icons/logo-aeration.png" alt="Aeration Argentina" />
-        <h1>MAIA <span id="maia-build-label">v.10</span></h1>
+        <h1>MAIA <span id="maia-build-label">v.0</span></h1>
         <p>Manejo de Aeration con IA</p>
       </div>
       <div id="login-error" class="login-error" style="display:none"></div>
@@ -523,7 +523,7 @@
       <img src="icons/logo-aeration.png" alt="Aeration" class="sidebar-logo" id="sidebar-logo-img" />
       <div class="sidebar-header-row">
         <div class="sidebar-header-text">
-          <h1>MAIA <span id="maia-build-label">v.10</span></h1>
+          <h1>MAIA <span id="maia-build-label">v.0</span></h1>
           <p>Manejo de Aeration con IA</p>
         </div>
         <button class="sidebar-toggle desktop-only" onclick="toggleSidebar()" title="Colapsar/expandir"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>
@@ -12996,7 +12996,11 @@ function procesosCeldaValor(unidad, ref) {
 // una demanda es {ref} (celda de la hoja de la unidad: se lee en vivo) o {valor, unidad} cargado a mano
 function procesosDemandaLeer(unidad, d) {
   if (!d) return null;
-  if (d.ref) return procesosCeldaValor(unidad, d.ref);
+  if (d.ref) {
+    const r = procesosCeldaValor(unidad, d.ref);
+    if (r && d.por && r.v != null) { const m = procesosCeldaValor(unidad, d.por); r.v = r.v * (m && m.v > 0 ? m.v : 1); }   // valor por unidad × unidades en paralelo
+    return r;
+  }
   if (d.valor === '' || d.valor == null || !isFinite(Number(d.valor))) return null;
   return { v: Number(d.valor), unidad: d.unidad || '', label: 'cargado a mano' };
 }
@@ -13139,7 +13143,12 @@ function procesosEquipoFoto(nombre, e) {   // lo que valían sus demandas al con
   const c = procesosCaudalDe(e.clase, procesosDemandaLeer(nombre, e.demanda), e.horas), pr = (e.clase === 'aire' || e.clase === 'bombeo') ? procesosPresionDe(e.clase, procesosDemandaLeer(nombre, e.presion)) : null;
   return { q: c ? c.q : null, presion: pr };
 }
-const procesosEquipoCambio = (nombre, e) => { if (!e.foto) return false; const a = procesosEquipoFoto(nombre, e) || {}; return procesosCambio(a.q, e.foto.q) || procesosCambio(a.presion, e.foto.presion) || (e.foto.n != null && procesosCambio(a.n, e.foto.n)); };
+// la parrilla o los difusores que trajo la hoja quedaron viejos si después se eligió otro sistema de aireación
+function procesosDistribuidorViejo(nombre, e) {
+  if (!e.distribuidor || e.situacion === 'no_va') return false;
+  try { procesosStep2GetHF(nombre); const m = procesosStep2State.hojaModels[nombre], cs = m && procesosCeldaSistema(m), v = cs && procesosCeldaValor(nombre, cs.ref); return !!(v && v.v != null && v.v !== e.distribuidor); } catch (x) { return false; }
+}
+const procesosEquipoCambio = (nombre, e) => { if (!e.foto) return false; if (procesosDistribuidorViejo(nombre, e)) return true; const a = procesosEquipoFoto(nombre, e) || {}; return procesosCambio(a.q, e.foto.q) || procesosCambio(a.presion, e.foto.presion) || (e.foto.n != null && procesosCambio(a.n, e.foto.n)); };
 async function procesosEquiposConfirmar(nombre) {
   const p = procesosCurrentProyecto, lista = procesosEquiposDe((p.diseno_data.hojas || {})[nombre]);
   if (lista.some(e => !String(e.nombre || '').trim())) { alert('Hay equipos sin nombre: completalos o quitalos.'); return; }
@@ -13164,6 +13173,7 @@ const PROC_V2_DEMANDAS = [
   { clase: 'aire', nombre: 'Soplantes', q: /^aire que necesita/, p: /^presion que necesita/, salvoSi: /^aire simultaneo que necesita/ },
   { clase: 'aire', nombre: 'Soplantes de membranas', q: /^aire de membranas/, p: /^presion del aire de membranas/ },
   { clase: 'otro', nombre: 'Aireadores', aireadores: true, q: /^aireadores todas las unidades/, potencia: /^potencia de cada aireador instalado/ },
+  { clase: 'otro', nombre: 'Difusores', distribuidor: true, q: /^aire que necesita/ },
   { clase: 'otro', nombre: 'Agitadores', agitadores: true, q: /^agitadores todas las unidades/, necesaria: /^potencia de mezcla( con agitadores)?$/, potencia: /^potencia de cada agitador instalado/ },
   { clase: 'otro', nombre: 'Agitador del coagulador', unico: true, q: /^potencia del agitador coagulador/, necesaria: /^volumen util coagulador$/ },
   { clase: 'otro', nombre: 'Agitador del floculador', unico: true, q: /^potencia del agitador floculador/, necesaria: /^volumen util floculador$/ },
@@ -13196,12 +13206,26 @@ function procesosDemandasDetectadas(model, nombre) {
   return PROC_V2_DEMANDAS.map(d => {
     const q = buscar(d.q); if (!q || (d.salvoSi && buscar(d.salvoSi))) return null;
     const pr = d.p && buscar(d.p);
+    // Difusores o parrilla de tubos perforados: los define el sistema de aireación elegido (1, 2 o 7)
+    if (d.distribuidor) {
+      if (![1, 2, 7].includes(sis)) return null;
+      const laguna = buscar(/^tipo .*anaerobica/); if (laguna && valor(laguna.c.ref) === 1) return null;   // laguna solo anaeróbica
+      const nc = buscar(/^cantidad de unidades iguales en paralelo$/), nu = nc ? valor(nc.c.ref) : null, unid = nu > 0 ? nu : 1;
+      const dato = (re, k, um) => { const x = buscar(re); return x ? { k, um, ref: x.c.ref } : null; };
+      const base = { clase: 'otro', distribuidor: sis, presion: null, potencia: null, horas: '', reserva: 0 }, burbuja = sis === 1 ? 'fina' : 'gruesa';
+      const porUnidad = nombreEq => Object.assign({}, base, { nombre: nombreEq, cantidad: unid, demanda: nc ? { ref: nc.c.ref } : null, cantidadDeHoja: !!nc });
+      if (sis === 7) return Object.assign(porUnidad('Parrilla de tubos perforados'), { datos: [dato(/^cantidad de orificios$/, 'Orificios por parrilla', ''), dato(/^longitud de cano perforado necesaria$/, 'Caño perforado por parrilla', 'm'), dato(/^diametro de los orificios$/, 'Diámetro de los orificios', 'mm')].filter(Boolean), motivo: 'La hoja tiene elegido soplante + tubos perforados: una parrilla por unidad.' });
+      const nd = buscar(/^cantidad de difusores$/);
+      if (!nd) return Object.assign(porUnidad('Parrilla de difusores de burbuja ' + burbuja), { motivo: 'La hoja no calcula cuántos difusores van: se lista la parrilla de cada unidad.' });
+      const porU = valor(nd.c.ref), total = porU > 0 ? porU * unid : 0;
+      return Object.assign({}, base, { nombre: 'Difusores de burbuja ' + burbuja, cantidad: total || 1, sinCantidad: !total, demanda: { ref: nd.c.ref, por: nc ? nc.c.ref : null }, cantidadDeHoja: true, datos: [dato(/^caudal de aire por difusor$/, 'Caudal de aire por difusor', 'Sm3/h')].filter(Boolean), motivo: total ? 'La hoja calcula cuántos difusores van.' : 'Falta el caudal de aire por difusor en la hoja para saber cuántos van.' });
+    }
     // Agitadores: aparecen si la hoja pide potencia de mezcla; la cantidad sale de la hoja cuando está cargada la potencia de cada uno
     if (d.agitadores) {
       const nec = buscar(d.necesaria), kw = nec ? valor(nec.c.ref) : null; if (!(kw > 0)) return null;
       const n = valor(q.c.ref), pot = buscar(d.potencia);
       return Object.assign({ clase: 'otro', nombre: d.nombre, demanda: { ref: q.c.ref }, presion: null, potencia: pot ? { ref: pot.c.ref } : null, horas: '', cantidad: n > 0 ? n : 1, reserva: 0, cantidadDeHoja: true },
-        n > 0 ? {} : { motivo: `La hoja pide ${Math.round(kw * 100) / 100} kW de mezcla: cargá la potencia de catálogo de cada agitador para saber cuántos van.` });
+        n > 0 ? {} : { sinCantidad: true, motivo: `La hoja pide ${Math.round(kw * 100) / 100} kW de mezcla: cargá la potencia de catálogo de cada agitador para saber cuántos van.` });
     }
     // Coagulador y floculador llevan su agitador desde que tienen volumen, aunque todavía falte la densidad de potencia
     if (d.unico) {
@@ -13221,12 +13245,67 @@ function procesosDemandasDetectadas(model, nombre) {
 async function procesosEquiposDetectar(nombre) {
   const det = procesosDemandasDetectadas(procesosStep2State.hojaModels[nombre], nombre); let n = 0;
   await procesosUnidadGuardar(nombre, h => {
-    const ya = new Set(procesosEquiposDe(h).map(e => e.demanda && e.demanda.ref).filter(Boolean));
-    const nuevos = det.filter(d => !ya.has(d.demanda.ref)).map(d => procesosEquipoNuevo(Object.assign({ reserva: 1 }, d, { origen: 'planilla', motivo: d.motivo || 'La planilla declara esta necesidad.' }))); n = nuevos.length;
+    const lista = procesosEquiposDe(h), ya = new Set(lista.map(e => e.demanda && e.demanda.ref).filter(Boolean)), esMBR = procesosAireDeEtapa(procesosCurrentProyecto, nombre).esMBR;
+    // aireadores, agitadores y difusores también cuentan como "ya está" si figuran con otro nombre; si cambió el sistema de la hoja, entra el nuevo
+    const esta = d => (!!d.demanda && ya.has(d.demanda.ref)) || (d.clase === 'otro' && lista.some(e => e.situacion !== 'no_va' && procesosMismoEquipo(e, d, esMBR) && (!d.distribuidor || !e.distribuidor || e.distribuidor === d.distribuidor)));
+    const nuevos = det.filter(d => d.distribuidor ? !lista.some(e => e.situacion !== 'no_va' && procesosMismoEquipo(e, d, esMBR) && (!e.distribuidor || e.distribuidor === d.distribuidor)) : !esta(d)).map(d => procesosEquipoNuevo(Object.assign({ reserva: 1 }, d, { origen: 'planilla', motivo: d.motivo || 'La planilla declara esta necesidad.' }))); n = nuevos.length;
     if (n) { h.equipos = procesosEquiposDe(h).concat(nuevos); h.equiposConfirmados = false; }
   });
   procesosStep2RenderHojaPanel();
   if (!n) alert('No hay demandas nuevas para agregar.');
+}
+
+// ── Criterio de aireación y mezcla de la empresa: va en TODAS las consultas de equipos (Paso 2, Paso 3 y chat general) y además se controla acá ──
+const PROC_CRITERIO_AIRE_MEZCLA = 'Aireación y mezcla (criterio de la empresa): en lodos activados (LA), MBBR, MBR y digestor SIEMPRE va aire (soplante o aireador) y la mezcla la da ese aire: NO propongas agitadores ni mezcladores en esas unidades (los agitadores de tanques de químicos sí van). En un SBR los agitadores van solo para la fase sin aire. En anóxico, coagulación, floculación y ecualizador pueden ir cuando la hoja los pide o van sin aire. Difusores, tubos perforados o aireadores según lo que tenga elegido la hoja: si es soplante + tubos perforados (se usa en MBBR) va la parrilla de tubos perforados y NO difusores; si son aireadores no van difusores de proceso (los de limpieza de membranas de un MBR sí).';
+const PROC_SISTEMA_AIRE_TXT = { 0: 'sin aire', 1: 'soplante + difusores de burbuja fina', 2: 'soplante + difusores de burbuja gruesa', 3: 'aireador sumergible', 4: 'aireador superficial', 5: 'eyector / jet', 6: 'mezclador sumergible sin aire', 7: 'soplante + tubos perforados' };
+// Qué unidad es y qué tiene elegido su hoja
+function procesosAireDeEtapa(p, etapa) {
+  const h = ((((p || {}).diseno_data || {}).hojas) || {})[etapa] || {}, base = String(h.hojaBase || etapa || '');
+  const m = /^(la|mbbr|mbr|digestor|lodos activados)\b/.exec(procesosNormTxt(base)), info = { siempreAire: !!m, esMBR: /^mbr\b/.test(procesosNormTxt(base)), base, sis: null, agita: null };
+  const st = procesosStep2State;
+  if (!st.workbook || !(st.hojaModels[etapa] || st.workbook.Sheets[h.hojaBase || etapa])) return info;
+  try {
+    procesosStep2GetHF(etapa); const model = procesosStep2State.hojaModels[etapa];
+    const leer = c => { const v = c ? procesosCeldaValor(etapa, c.ref) : null; return v ? v.v : null; };
+    if (model) { info.sis = leer(procesosCeldaSistema(model)); info.agita = leer(model.cells.find(c => /^lleva agitadores/.test(procesosNormTxt(c.label)))); }
+  } catch (e) { /* sin planilla cargada: queda solo el criterio general */ }
+  return info;
+}
+// Texto para la IA. etapas: una, varias o ninguna
+function procesosCriterioAireTxt(p, etapas) {
+  const lineas = [].concat(etapas || []).map(n => { const i = procesosAireDeEtapa(p, n), t = [i.sis != null && PROC_SISTEMA_AIRE_TXT[i.sis], i.agita === 1 && 'lleva agitadores', i.agita === 0 && 'no lleva agitadores'].filter(Boolean); return t.length ? `- En "${n}" la hoja del Paso 2 tiene elegido: ${t.join('; ')}.` : ''; }).filter(Boolean);
+  return '\n\n' + PROC_CRITERIO_AIRE_MEZCLA + (lineas.length ? '\n' + lineas.join('\n') : '') + '\n';
+}
+// ¿El equipo choca con ese criterio o con lo elegido en la hoja? Devuelve el motivo ('' si no choca)
+function procesosCriterioAire(p, etapa, equipo) {
+  const fam = procesosP3Familia(equipo); if (!fam || (fam.f !== 'agitador' && fam.f !== 'distribuidor')) return '';
+  const i = procesosAireDeEtapa(p, etapa), t = procesosNormTxt(equipo);
+  if (fam.f === 'agitador') return i.siempreAire && !fam.k && !/anoxic/.test(t) ? `En ${i.base} no van agitadores: va siempre con aire (criterio de la empresa).` : '';
+  if (i.sis == null || (i.esMBR && fam.k === 'membrana')) return '';
+  const tubos = /perforad/.test(t);
+  if (i.sis >= 3 && i.sis <= 6) return `La hoja de "${etapa}" tiene elegido ${PROC_SISTEMA_AIRE_TXT[i.sis]}: no van difusores ni tubos perforados.`;
+  if (i.sis === 7 && !tubos) return `La hoja de "${etapa}" tiene elegido soplante + tubos perforados: no van difusores.`;
+  if ((i.sis === 1 || i.sis === 2) && tubos) return `La hoja de "${etapa}" tiene elegido soplante + difusores: no van tubos perforados.`;
+  return '';
+}
+// ¿Dos nombres son el mismo equipo de aireación o mezcla?
+function procesosMismoEquipo(e, d, esMBR) {
+  const a = procesosP3Familia(e.nombre), b = procesosP3Familia(d.nombre); if (!a || !b || a.f !== b.f) return false;
+  if (a.f === 'distribuidor') return !esMBR || a.k === b.k;
+  if (a.f === 'aireador') return !a.k || !b.k || a.k === b.k;
+  return a.k === b.k;
+}
+// Lo que declara la hoja (aireadores, agitadores, difusores o tubos) manda sobre cómo lo haya escrito la IA: completa su equipo con los datos de la hoja, o lo agrega si faltó
+function procesosEquiposUnirHoja(lista, det, esMBR) {
+  const out = lista.slice(), usados = new Set();
+  det.filter(d => d.clase === 'otro' && procesosP3Familia(d.nombre)).forEach(d => {
+    if (out.some(e => e.origen !== 'ia' && procesosMismoEquipo(e, d, esMBR))) return;   // ya lo tiene, cargado o corregido a mano
+    const i = out.findIndex((e, k) => !usados.has(k) && e.origen === 'ia' && !e.porCriterio && e.clase === 'otro' && procesosMismoEquipo(e, d, esMBR));
+    if (i < 0) { out.push(procesosEquipoNuevo(Object.assign({ reserva: 0 }, d, { origen: 'planilla', motivo: d.motivo || 'La planilla declara esta necesidad.' }))); usados.add(out.length - 1); return; }
+    usados.add(i); const e = out[i]; if (e.situacion !== 'propio') return;
+    out[i] = Object.assign({}, e, { demanda: d.demanda, potencia: d.potencia || null, datos: d.datos, distribuidor: d.distribuidor, cantidadDeHoja: d.cantidadDeHoja }, d.distribuidor ? { nombre: d.nombre } : {}, d.sinCantidad ? {} : { cantidad: d.cantidad }, d.motivo ? { motivo: d.motivo } : {});
+  });
+  return out;
 }
 
 // ── Propuesta de equipos con IA ──
@@ -13248,16 +13327,16 @@ async function procesosEquiposProponer(nombre) {
     const otras = procesosUnidadesTren(p).filter(n => n !== nombre).map(n => { const r = procesosEquiposResumenUnidad(p, n); return `- ${n}: ${r.length ? r.join('; ') : '(sin equipos definidos)'}`; }).join('\n');
     await procesosEquiposPlantillaCargar(); const pm = procesosEquiposPlantillaDeEtapa(nombre);
     const plantilla = pm && pm.equipos.length ? pm.equipos.map(e => `- ${e.tipo_equipo}${e.cuando ? ' (cuándo: ' + String(e.cuando).replace(/\s+/g, ' ').slice(0, 160) + ')' : ''}`).join('\n') : '';
-    const det = procesosDemandasDetectadas(model, nombre).map(d => `- ${d.nombre} [${d.clase}]: ${d.cantidadDeHoja ? 'cantidad de equipos (' + d.cantidad + ') en ' + d.demanda.ref + (d.potencia ? ', potencia de cada uno en ' + d.potencia.ref : '') : d.clase === 'otro' ? 'potencia en ' + d.demanda.ref : 'caudal en ' + d.demanda.ref}${d.presion ? ', presión/altura en ' + d.presion.ref : ''}`).join('\n');
+    const det = procesosDemandasDetectadas(model, nombre).map(d => `- ${d.nombre} [${d.clase}]: ${d.distribuidor ? 'lo define el sistema de aireación elegido en la hoja' : d.cantidadDeHoja ? 'cantidad de equipos (' + d.cantidad + ') en ' + d.demanda.ref + (d.potencia ? ', potencia de cada uno en ' + d.potencia.ref : '') : d.clase === 'otro' ? 'potencia en ' + d.demanda.ref : 'caudal en ' + d.demanda.ref}${d.presion ? ', presión/altura en ' + d.presion.ref : ''}`).join('\n');
     const yaUsuario = procesosEquiposDe(h).filter(e => e.origen === 'usuario' || e.editado);
-    const prompt = `Definí los EQUIPOS de la unidad "${nombre}" de una planta de tratamiento, para que el diseñador los revise ANTES de dar por cerrado el diseño.\nREGLAS:\n- Cada equipo se define en UN solo lugar. Si varias unidades usan la misma máquina (soplantes, bombas, dosificadoras), es "compartido" y todas usan el MISMO nombre de grupo. Una misma bomba también puede dar dos servicios (ej. recircular y purgar): dos equipos de bombeo en el mismo grupo, marcando "alterna" si no son a la vez.\n- Difusores, parrillas, agitadores, barredores y similares son propios de la unidad.\n- Aireación y mezcla (criterio de la empresa): en lodos activados (LA), MBBR, MBR y digestor SIEMPRE va aire (soplante o aireador) y la mezcla la da ese aire: NO propongas agitadores ni mezcladores en esas unidades. En un SBR los agitadores van solo para la fase sin aire. En anóxico, coagulación, floculación y ecualizador pueden ir cuando la hoja los pide o van sin aire. Si la hoja tiene elegido soplante + tubos perforados (se usa en MBBR), va la parrilla de tubos perforados y NO difusores.\n- Para lo que necesita cada equipo usá SOLO celdas existentes de la hoja; si la hoja no lo calcula, dejá la celda vacía (no inventes valores).\n- Poné como "no_va" lo que suele llevar este tipo de unidad pero en este caso no corresponde, con el motivo.\n- No pongas marcas ni modelos.\n- Si hay una decisión abierta (compartir o no, qué funciona a la vez, tipo de equipo, reservas), preguntala en "preguntas".\n\nForma: ${h.geometria || 'sin definir'}; material: ${h.material || 'sin definir'}.\n${procesosCriteriosTxt(p)}\nCELDAS DE LA HOJA (ref | nombre | valor actual):\n${celdas}\n${det ? '\nNecesidades que la planilla declara:\n' + det : ''}\n${plantilla ? '\nEquipos habituales de la empresa para esta etapa (preferí estos nombres):\n' + plantilla : ''}\n\nGRUPOS COMPARTIDOS QUE YA EXISTEN:\n${grupos || '(ninguno)'}\n\nEQUIPOS DE LAS OTRAS UNIDADES:\n${otras || '(no hay otras unidades)'}${yaUsuario.length ? '\n\nEl diseñador ya cargó o corrigió estos equipos de esta unidad: NO los repitas ni los cambies:\n' + yaUsuario.map(e => '- ' + e.nombre).join('\n') : ''}\n\n${procesosResumenCampos(p)}`;
+    const prompt = `Definí los EQUIPOS de la unidad "${nombre}" de una planta de tratamiento, para que el diseñador los revise ANTES de dar por cerrado el diseño.\nREGLAS:\n- Cada equipo se define en UN solo lugar. Si varias unidades usan la misma máquina (soplantes, bombas, dosificadoras), es "compartido" y todas usan el MISMO nombre de grupo. Una misma bomba también puede dar dos servicios (ej. recircular y purgar): dos equipos de bombeo en el mismo grupo, marcando "alterna" si no son a la vez.\n- Difusores, parrillas, agitadores, barredores y similares son propios de la unidad.${procesosCriterioAireTxt(p, nombre).replace(/\n+$/, '').replace(/^\n\n/, '\n- ')}\n- Para lo que necesita cada equipo usá SOLO celdas existentes de la hoja; si la hoja no lo calcula, dejá la celda vacía (no inventes valores).\n- Poné como "no_va" lo que suele llevar este tipo de unidad pero en este caso no corresponde, con el motivo.\n- No pongas marcas ni modelos.\n- Si hay una decisión abierta (compartir o no, qué funciona a la vez, tipo de equipo, reservas), preguntala en "preguntas".\n\nForma: ${h.geometria || 'sin definir'}; material: ${h.material || 'sin definir'}.\n${procesosCriteriosTxt(p)}\nCELDAS DE LA HOJA (ref | nombre | valor actual):\n${celdas}\n${det ? '\nNecesidades que la planilla declara:\n' + det : ''}\n${plantilla ? '\nEquipos habituales de la empresa para esta etapa (preferí estos nombres):\n' + plantilla : ''}\n\nGRUPOS COMPARTIDOS QUE YA EXISTEN:\n${grupos || '(ninguno)'}\n\nEQUIPOS DE LAS OTRAS UNIDADES:\n${otras || '(no hay otras unidades)'}${yaUsuario.length ? '\n\nEl diseñador ya cargó o corrigió estos equipos de esta unidad: NO los repitas ni los cambies:\n' + yaUsuario.map(e => '- ' + e.nombre).join('\n') : ''}\n\n${procesosResumenCampos(p)}`;
     const resp = await procesosIAFetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body: JSON.stringify({ model: procesosModelo(), max_tokens: 4000, tools: [PROCESOS_TOOL_EQUIPOS_UNIDAD], tool_choice: { type: 'tool', name: PROCESOS_TOOL_EQUIPOS_UNIDAD.name }, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }] }) });
     if (!resp.ok) { const e = await resp.json().catch(() => ({})); throw new Error((e.error && e.error.message) || 'Error de la IA'); }
     const data = await resp.json(), tu = (data.content || []).find(c => c.type === 'tool_use'), crudos = ((tu && tu.input && tu.input.equipos) || []).filter(e => e && e.nombre);
     if (!crudos.length) throw new Error('La IA no devolvió equipos. Probá de nuevo.');
     const servicios = procesosServicios(p).slice(), refOk = r => { const x = String(r || '').trim().toUpperCase(); return model.cells.some(c => c.ref === x) ? { ref: x } : null; };
     const conservar = procesosEquiposDe(h).filter(e => e.origen === 'usuario' || e.editado), ya = new Set(conservar.map(e => procesosNormTxt(e.nombre)));
-    const nuevos = crudos.filter(e => !ya.has(procesosNormTxt(e.nombre))).map(e => {
+    let nuevos = crudos.filter(e => !ya.has(procesosNormTxt(e.nombre))).map(e => {
       const clase = PROC_CLASES[e.clase] ? e.clase : 'otro', situacion = PROC_SITUACION[e.situacion] ? e.situacion : 'propio'; let servicioId = null;
       if (situacion === 'compartido') {
         const nom = String(e.grupo || '').trim(); let s = servicios.find(x => x.clase === clase && procesosNormTxt(x.nombre) === procesosNormTxt(nom));
@@ -13266,14 +13345,23 @@ async function procesosEquiposProponer(nombre) {
       }
       return procesosEquipoNuevo({ nombre: String(e.nombre).slice(0, 120), clase, situacion, servicioId, cantidad: Number(e.cantidad) > 0 ? Number(e.cantidad) : 1, reserva: Number(e.reserva) >= 0 ? Number(e.reserva) : 0, demanda: clase === 'otro' ? null : refOk(e.celda_caudal), presion: (clase === 'aire' || clase === 'bombeo') ? refOk(e.celda_presion) : null, horas: Number(e.horas_dia) > 0 ? Number(e.horas_dia) : '', alterna: !!e.alterna, motivo: String(e.motivo || '').slice(0, 300), origen: 'ia' });
     });
+    // lo que choca con el criterio de la empresa queda como "no va" (con el motivo), y lo que declara la hoja se completa con sus datos
+    nuevos = nuevos.map(e => { const motivo = e.situacion === 'no_va' ? '' : procesosCriterioAire(p, nombre, e.nombre); return motivo ? Object.assign({}, e, { situacion: 'no_va', servicioId: null, porCriterio: true, motivo }) : e; });
+    const unidos = procesosEquiposUnirHoja(conservar.concat(nuevos), procesosDemandasDetectadas(model, nombre), procesosAireDeEtapa(p, nombre).esMBR);
     const dd = Object.assign({}, p.diseno_data); dd.hojas = Object.assign({}, dd.hojas); dd.servicios = servicios;
-    dd.hojas[nombre] = Object.assign({}, dd.hojas[nombre], { equipos: conservar.concat(nuevos), equiposConfirmados: false, equiposPreguntas: ((tu.input || {}).preguntas || []).slice(0, 4).map(String) });
+    dd.hojas[nombre] = Object.assign({}, dd.hojas[nombre], { equipos: unidos, equiposConfirmados: false, equiposPreguntas: ((tu.input || {}).preguntas || []).slice(0, 4).map(String) });
     await procesosSaveProyecto({ diseno_data: dd }, p);
   } catch (e) { st.equiposError[nombre] = e.message; }
   st.equiposOcupado[nombre] = false; if (procesosCurrentProyecto === p) procesosStep2RenderHojaPanel();
 }
 
 // ── Pantalla: "Cómo es esta unidad" ──
+// Si la hoja ya calcula una cantidad distinta de la cargada, se puede tomar con un clic
+function procesosCantidadHojaHtml(nombre, e) {
+  if (!e.cantidadDeHoja || e.situacion !== 'propio') return '';
+  const v = (procesosDemandaLeer(nombre, e.demanda) || {}).v;
+  return v > 0 && v !== Number(e.cantidad) ? `<div style="margin-top:4px"><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosEquipoCampo('${procesosSq(nombre)}','${e.id}','cantidad','${v}')">Usar la cantidad de la hoja: ${v}</button></div>` : '';
+}
 const procesosNum = v => (typeof v === 'number' && isFinite(v)) ? String(procesosFormatearNumero(v)) : '—';
 function procesosDemandaHtml(nombre, e, cual, etiqueta, umMano, model) {
   const safe = procesosSq(nombre), d = e[cual], l = procesosDemandaLeer(nombre, d), hf = procesosStep2GetHF(nombre);
@@ -13286,14 +13374,14 @@ function procesosDemandaHtml(nombre, e, cual, etiqueta, umMano, model) {
 function procesosEquipoFilaHtml(nombre, e, model, p) {
   const safe = procesosSq(nombre), set = (campo, expr) => `procesosEquipoCampo('${safe}','${e.id}','${campo}',${expr || 'this.value'})`, sel = (campo, mapa, v) => `<select style="width:auto;font-size:12.5px;padding:4px 8px" onchange="${set(campo)}">${Object.entries(mapa).map(([k, t]) => `<option value="${k}" ${v === k ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
   const numI = (campo, v, w) => `<input value="${esc(String(v == null ? '' : v))}" style="width:${w || 56}px;font-size:12px;padding:4px 6px;text-align:right" onchange="${set(campo)}" />`;
-  const grupos = procesosServicios(p).filter(s => s.clase === e.clase), cambio = procesosEquipoCambio(nombre, e);
+  const grupos = procesosServicios(p).filter(s => s.clase === e.clase), cambio = procesosEquipoCambio(nombre, e) && !procesosDistribuidorViejo(nombre, e);
   const c = e.clase !== 'otro' ? procesosCaudalDe(e.clase, procesosDemandaLeer(nombre, e.demanda), e.horas) : null;
   return `<div style="border-top:1px solid var(--border);padding:8px 0;${e.situacion === 'no_va' ? 'opacity:.6' : ''}">
     <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><input value="${esc(e.nombre)}" placeholder="Nombre del equipo" style="flex:1;min-width:200px;font-size:13px;font-weight:600;padding:5px 8px" onchange="${set('nombre')}" />${sel('clase', PROC_CLASES, e.clase)}${sel('situacion', PROC_SITUACION, e.situacion)}<button class="btn btn-secondary btn-sm" style="width:auto" title="Quitar de la lista" onclick="procesosEquipoQuitar('${safe}','${e.id}')">✕</button></div>
     ${e.situacion === 'propio' ? `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:5px"><span class="hint" style="margin:0">En servicio</span>${numI('cantidad', e.cantidad)}<span class="hint" style="margin:0">Reserva</span>${numI('reserva', e.reserva)}</div>` : ''}
     ${e.situacion === 'compartido' ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:5px"><span class="hint" style="margin:0">Grupo</span><select style="width:auto;font-size:12.5px;padding:4px 8px" onchange="${set('servicioId')}"><option value="">— elegir —</option>${grupos.map(s => `<option value="${s.id}" ${e.servicioId === s.id ? 'selected' : ''}>${esc(s.nombre)}</option>`).join('')}<option value="__nuevo__">＋ Grupo nuevo</option></select><label style="margin:0;display:flex;gap:4px;align-items:center;font-size:12.5px" title="Marcalo si NO funciona al mismo tiempo que los otros del grupo: no se suma, se toma el mayor de los que alternan"><input type="checkbox" style="width:auto" ${e.alterna ? 'checked' : ''} onchange="${set('alterna', 'this.checked')}" /> Alterna (no es a la vez)</label></div>` : ''}
     ${e.situacion !== 'no_va' && e.clase !== 'otro' ? `<div style="margin-top:5px;display:flex;flex-direction:column;gap:4px">${procesosDemandaHtml(nombre, e, 'demanda', e.clase === 'aire' ? 'Aire que pide' : e.clase === 'bombeo' ? 'Caudal que pide' : 'Dosis que pide', e.clase === 'aire' ? 'Nm3/h' : e.clase === 'bombeo' ? 'm3/h' : 'kg/h', model)}${c && c.porDia ? `<div style="display:flex;gap:6px;align-items:center"><span class="hint" style="margin:0;min-width:104px">Horas por día</span>${numI('horas', e.horas === '' ? 24 : e.horas)}<span class="hint" style="margin:0">→ ${esc(procesosNum(c.q))} m3/h</span></div>` : ''}${e.clase === 'aire' || e.clase === 'bombeo' ? procesosDemandaHtml(nombre, e, 'presion', e.clase === 'aire' ? 'Presión' : 'Altura manométrica', e.clase === 'aire' ? 'mbar' : 'mca', model) : ''}</div>` : ''}
-    ${e.motivo ? `<div class="hint" style="margin:4px 0 0;font-size:11.5px">${esc(e.motivo)}</div>` : ''}${cambio ? `<div style="font-size:12px;color:var(--red);font-weight:600;margin-top:3px">⚠ Lo que pide cambió desde que confirmaste los equipos: revisalo.${e.cantidadDeHoja ? ' La hoja ahora pide ' + esc(String((procesosDemandaLeer(nombre, e.demanda) || {}).v || 0)) + ' equipo(s) de este tipo: cambiá la cantidad si corresponde.' : ''}</div>` : ''}</div>`;
+    ${e.motivo ? `<div class="hint" style="margin:4px 0 0;font-size:11.5px">${esc(e.motivo)}</div>` : ''}${cambio ? `<div style="font-size:12px;color:var(--red);font-weight:600;margin-top:3px">⚠ Lo que pide cambió desde que confirmaste los equipos: revisalo.${e.cantidadDeHoja ? ' La hoja ahora pide ' + esc(String((procesosDemandaLeer(nombre, e.demanda) || {}).v || 0)) + ' equipo(s) de este tipo: cambiá la cantidad si corresponde.' : ''}</div>` : ''}${procesosDistribuidorViejo(nombre, e) ? '<div style="font-size:12px;color:var(--red);font-weight:600;margin-top:3px">⚠ La hoja ahora tiene elegido otro sistema de aireación: quitá este equipo y, si corresponde, tocá "Traer lo que pide la planilla".</div>' : ''}${procesosCantidadHojaHtml(nombre, e)}</div>`;
 }
 function procesosUnidadComoEsHtml(nombre, h, model) {
   const p = procesosCurrentProyecto; if (PROC_V2_AUX.includes(nombre) && procesosEsPlanillaV2()) return '';
@@ -18817,6 +18905,10 @@ function procesosP2AsegurarListo(p) {
 function procesosP2Reintentar() { delete _procesosP2Fallo[procesosCurrentProyecto.id]; renderProcesosStepContent(); }
 
 // ── Lo que el Paso 2 dice que va en cada etapa ──
+// Datos propios del equipo que se leen en vivo de la hoja (orificios y metros de la parrilla, caudal por difusor)
+function procesosEquipoDatos(unidad, e) {
+  return (e.datos || []).map(d => { const v = (procesosCeldaValor(unidad, d.ref) || {}).v; return v > 0 ? { k: d.k, v: procesosNum(procesosRed(v)) + (d.um ? ' ' + d.um : '') } : null; }).filter(Boolean);
+}
 const procesosRed = v => (v == null || !isFinite(v)) ? null : Number(Number(v).toPrecision(5));
 // Etapa del Paso 3 donde se lista lo de una unidad (la propia, o aquella a la que está asociada si es un cálculo auxiliar)
 function procesosP2EtapaDe(p, unidad, etapas) {
@@ -18837,7 +18929,11 @@ function procesosP2Items(p) {
       const n = Number(e.cantidad) > 0 ? Number(e.cantidad) : 1, r = Number(e.reserva) > 0 ? Number(e.reserva) : 0;
       const dem = e.clase !== 'otro' ? procesosCaudalDe(e.clase, procesosDemandaLeer(u, e.demanda), e.horas) : null;
       const presion = (e.clase === 'aire' || e.clase === 'bombeo') ? procesosPresionDe(e.clase, procesosDemandaLeer(u, e.presion)) : null;
-      const it = { clave: 'u:' + u + ':' + e.id, grupo: false, etapa: donde, unidad: u, nombre: nom, clase: e.clase, n, r, cantidad: n + r, qTotal: dem ? procesosRed(dem.q) : null, q: dem && dem.q > 0 ? procesosRed(dem.q / n) : null, um: dem ? dem.um : '', presion: procesosRed(presion), kw: null, pot: e.potencia ? procesosRed((procesosDemandaLeer(u, e.potencia) || {}).v) : null, alimenta: [u], confirmado: !!h.equiposConfirmados && !procesosEquipoCambio(u, e), faltan: faltaDe(e.clase, dem && dem.q, presion) };
+      const faltaHoja = [];
+      if (e.distribuidor && e.demanda && e.demanda.por !== undefined && !((procesosDemandaLeer(u, e.demanda) || {}).v > 0)) faltaHoja.push('cuántos difusores van (cargar el caudal de aire por difusor)');
+      if (e.distribuidor === 7 && !procesosEquipoDatos(u, e).some(x => x.k === 'Orificios por parrilla')) faltaHoja.push('los orificios de los tubos (diámetro, velocidad y separación)');
+      if (procesosDistribuidorViejo(u, e)) faltaHoja.push('revisar este equipo porque la hoja cambió el sistema de aireación');
+      const it = { clave: 'u:' + u + ':' + e.id, grupo: false, etapa: donde, unidad: u, nombre: nom, clase: e.clase, n, r, cantidad: n + r, qTotal: dem ? procesosRed(dem.q) : null, q: dem && dem.q > 0 ? procesosRed(dem.q / n) : null, um: dem ? dem.um : '', presion: procesosRed(presion), kw: null, pot: e.potencia ? procesosRed((procesosDemandaLeer(u, e.potencia) || {}).v) : null, datos: procesosEquipoDatos(u, e), alimenta: [u], confirmado: !!h.equiposConfirmados && !procesosEquipoCambio(u, e), faltan: faltaDe(e.clase, dem && dem.q, presion).concat(faltaHoja) };
       items.set(it.clave, it);
     });
   });
@@ -18868,20 +18964,21 @@ function procesosP2Items(p) {
 // ── De un ítem del Paso 2 a una fila del Paso 3 ──
 const procesosSpecPares = s => String(s || '').split(';').map(x => x.trim()).filter(Boolean).map(x => { const i = x.indexOf(':'); return i > 0 ? { k: x.slice(0, i).trim(), v: x.slice(i + 1).trim() } : { k: '', v: x }; });
 const procesosSpecTxt = l => l.map(x => x.k ? x.k + ': ' + x.v : x.v).join('; ');
-const PROC_P2_CLAVES = ['caudal de aire por equipo', 'caudal por equipo', 'dosis por equipo', 'presion', 'altura manometrica', 'potencia por equipo'];
-const procesosSpecEsCapacidad = k => /caudal|dosis|capacidad de (aire|bombeo|dosificacion)|presion|altura|contrapresion|\bhead\b|\btdh\b|\bhmt\b|^potencia estimada|^potencia por equipo/.test(procesosNormTxt(k));
+const PROC_P2_CLAVES = ['caudal de aire por difusor', 'orificios por parrilla', 'cano perforado por parrilla', 'diametro de los orificios', 'caudal de aire por equipo', 'caudal por equipo', 'dosis por equipo', 'presion', 'altura manometrica', 'potencia por equipo'];
+const procesosSpecEsCapacidad = k => /caudal|dosis|capacidad de (aire|bombeo|dosificacion)|presion|altura|contrapresion|\bhead\b|\btdh\b|\bhmt\b|^potencia estimada|^potencia por equipo|^orificios por parrilla|^cano perforado por parrilla|^diametro de los orificios/.test(procesosNormTxt(k));
 function procesosP2Pares(it) {
   const out = [];
   if (it.q > 0) out.push({ k: it.clase === 'aire' ? 'Caudal de aire por equipo' : it.clase === 'bombeo' ? 'Caudal por equipo' : 'Dosis por equipo', v: procesosNum(it.q) + ' ' + it.um });
   if (it.presion > 0) out.push({ k: it.clase === 'aire' ? 'Presión' : 'Altura manométrica', v: procesosNum(it.presion) + (it.clase === 'aire' ? ' mbar' : ' mca') });
   if (it.pot > 0) out.push({ k: 'Potencia por equipo', v: procesosNum(it.pot) + ' kW' });
+  (it.datos || []).forEach(d => out.push({ k: d.k, v: d.v }));
   return out;
 }
 function procesosP2Justif(it) {
   if (!it.grupo) return `Definido en el Paso 2 (${it.unidad}): ${it.n} en servicio + ${it.r} de reserva.` + (it.qTotal > 0 ? ` Necesidad total de la unidad: ${procesosNum(it.qTotal)} ${it.um}.` : '');
   return `Compartido, definido en el Paso 2 (${it.grupoNombre}): alimenta ${it.alimenta.join(', ')}. ${it.n} en servicio + ${it.r} de reserva (la reserva se cuenta una sola vez).` + (it.qTotal > 0 ? ` Caudal de diseño del grupo: ${procesosNum(it.qTotal)} ${it.um}${it.qAlt > 0 ? ` (${procesosNum(it.qSim)} a la vez + ${procesosNum(it.qAlt)} del mayor que alterna)` : ''}.` : '') + (it.kw > 0 ? ` Potencia estimada ${procesosNum(it.kw)} kW por equipo, a confirmar con la curva del proveedor.` : '');
 }
-const procesosP2Foto = it => ({ nombre: it.nombre, clase: it.clase, n: it.n, r: it.r, cantidad: it.cantidad, q: it.q, um: it.um, presion: it.presion, pot: it.pot, alimenta: it.alimenta.slice().sort().join(', '), justif: procesosP2Justif(it) });
+const procesosP2Foto = it => ({ nombre: it.nombre, clase: it.clase, n: it.n, r: it.r, cantidad: it.cantidad, q: it.q, um: it.um, presion: it.presion, pot: it.pot, datos: procesosSpecTxt(it.datos || []), alimenta: it.alimenta.slice().sort().join(', '), justif: procesosP2Justif(it) });
 const procesosP2Fila = it => ({ id: procesosNuevoId(), tipo: it.nombre, cantidad: it.cantidad, especificacion: procesosSpecTxt(procesosP2Pares(it)), modelo: '', justificacion: procesosP2Justif(it), p2: { clave: it.clave, foto: procesosP2Foto(it) } });
 function procesosP2Diferencias(f, it) {
   const d = [], alim = it.alimenta.slice().sort().join(', '), val = (x, um) => x == null ? 'sin dato' : procesosNum(x) + ' ' + (um || '');
@@ -18891,6 +18988,8 @@ function procesosP2Diferencias(f, it) {
   if (cambio(it.q, f.q)) d.push(`${it.clase === 'dosificacion' ? 'dosis' : 'caudal'} de cada equipo: era ${val(f.q, f.um)}, ahora ${val(it.q, it.um || f.um)}`);
   if (cambio(it.presion, f.presion)) { const u = it.clase === 'aire' ? 'mbar' : 'mca'; d.push(`${it.clase === 'aire' ? 'presión' : 'altura'}: era ${val(f.presion, u)}, ahora ${val(it.presion, u)}`); }
   if (cambio(it.pot, f.pot)) d.push(`potencia de cada equipo: era ${val(f.pot, 'kW')}, ahora ${val(it.pot, 'kW')}`);
+  const datosHoy = procesosSpecTxt(it.datos || []);
+  if ((f.datos || '') !== datosHoy) d.push(`datos de la hoja: era ${f.datos || 'sin dato'}, ahora ${datosHoy || 'sin dato'}`);
   if (f.alimenta !== alim) d.push(`antes alimentaba ${f.alimenta}; ahora ${alim}`);
   return d;
 }
@@ -19090,8 +19189,9 @@ function procesosP3Nombrado(nombre, texto) {
 const procesosP3Pedido = (msg, anterior) => /^(si|dale|ok|okey|agregalo|agregala|sumalo|sumala|correcto|confirmo|de una|perfecto)\b/.test(procesosNormTxt(msg)) ? msg + '\n' + (anterior || '') : String(msg || '');
 const PROC_P3_FUERA_PEDIDO = 'Fuera de la lista de la empresa (lo pediste por su nombre).';
 const PROC_P3_FUERA_SIN_PEDIR = 'No está en la lista de la empresa para esta etapa y no vi que lo pidieras por su nombre: tildalo solo si lo querés.';
-function procesosP3NoAgregadosTxt(nombres, perdidas) {
+function procesosP3NoAgregadosTxt(nombres, perdidas, criterio) {
   const t = [];
+  if (criterio && criterio.length) t.push(`⚠ No agregué ${criterio.join(' · ')} Si igual lo querés, pedilo por su nombre o cargalo con "+ Agregar equipo".`);
   if (nombres.length) t.push(`⚠ No agregué: ${nombres.map(n => '"' + n + '"').join(', ')} (no está en la lista de la empresa para la etapa y no vi que lo pidieras por su nombre). Si lo querés, pedilo por su nombre o cargalo con "+ Agregar equipo".`);
   if (perdidas) t.push(`⚠ ${perdidas === 1 ? 'Un cambio no se pudo hacer' : perdidas + ' cambios no se pudieron hacer'}: no encontré el equipo o la etapa a la que se refería.`);
   return t.join('\n');
@@ -19110,6 +19210,9 @@ function procesosP3ItemsDeAcciones(e, acciones, permitidos, etapa, op) {
         if (procesosP3Nombrado(item.fila.tipo, op.pedido)) item.marca = PROC_P3_FUERA_PEDIDO;
         else Object.assign(item, { noPedido: true, incluir: false, avisos: [PROC_P3_FUERA_SIN_PEDIR] });
       }
+      const crit = procesosCriterioAire(op.p || procesosCurrentProyecto, etapa, item.fila.tipo);
+      if (crit && procesosP3Nombrado(item.fila.tipo, op.pedido)) item.marca = [item.marca, crit].filter(Boolean).join(' ');
+      else if (crit) Object.assign(item, { criterio: crit, incluir: false, avisos: item.avisos.concat([crit]) });
       items.push(item);
       return;
     }
@@ -19134,6 +19237,7 @@ function procesosP3ProponerDesdeChatGeneral(p, acciones, op) {
   [...new Set(acciones.map(a => a && a.etapa).filter(x => validas.has(x)))].forEach(nombre => {
     const e = procesosP3Etapa(p, nombre), pm = procesosEquiposPlantillaDeEtapa(nombre);
     const permitidos = pm ? new Set(pm.equipos.map(x => x.tipo_equipo.trim().toLowerCase())) : null;
+    op.p = p;
     const items = procesosP3ItemsDeAcciones(e, acciones.filter(a => a.etapa === nombre), permitidos, nombre, op);
     if (!items.length) return;
     n += items.length; etapas.add(nombre);
@@ -19156,7 +19260,11 @@ function procesosP3ValoresEtapa(p, etapa) {
   const dd = p.diseno_data || {}, h = (dd.hojas || {})[etapa] || {}, lineas = x => Object.entries(x.valoresConEtiqueta || {}).map(([k, v]) => `  - ${k}: ${v}`).join('\n');
   return [lineas(h), ...procesosStep2AuxiliaresDe(p, etapa).map(a => { const v = lineas(dd.hojas[a]); return v ? `  (cálculo auxiliar "${a}"):\n${v}` : ''; })].filter(Boolean).join('\n');
 }
-const procesosP3Familia = s => { const t = procesosP3Nombre(s); if (/^(soplant|blower|compresor)/.test(t)) return { f: 'aire', k: '' }; if (/^(bomba )?dosificador/.test(t)) return { f: 'dosificacion', k: (t.match(/cloro|coagul|flocul|acido|base|ferric|urea|polimer|antiespum|nutrient/) || [''])[0] }; if (/^bomba/.test(t)) return { f: 'bomba', k: (t.match(/recircul|purga|elevac|alimentac|digerid|retrolavado|lavado|permead|drenaj|lodo/) || [''])[0] }; return null; };
+const procesosP3Familia = s => { const t = procesosP3Nombre(s); if (/^(soplant|blower|compresor)/.test(t)) return { f: 'aire', k: '' }; if (/^(bomba )?dosificador/.test(t)) return { f: 'dosificacion', k: (t.match(/cloro|coagul|flocul|acido|base|ferric|urea|polimer|antiespum|nutrient/) || [''])[0] }; if (/^bomba/.test(t)) return { f: 'bomba', k: (t.match(/recircul|purga|elevac|alimentac|digerid|retrolavado|lavado|permead|drenaj|lodo/) || [''])[0] }; 
+  if (/^(sistema de )?(agitador|agitacion|mezclador|mixer)/.test(t)) return { f: 'agitador', k: (t.match(/coagul|flocul|polimer|cloro|acido|base|ferric|urea|nutrient|antiespum|tanque|quimic|dosific/) || [''])[0] };
+  if (/^(aireador|eyector|jet |aireacion mecanica)/.test(t)) return { f: 'aireador', k: /superficial/.test(t) ? 'superficial' : /sumergibl|sumergid|jet|eyector/.test(t) ? 'sumergido' : '' };
+  if (/^((parrilla|sistema|grilla|manto|red|juego) (de )?)?(difusor|tubo perforad|cano perforad)/.test(t) || /^parrilla de aireacion/.test(t)) return { f: 'distribuidor', k: /membrana/.test(t) ? 'membrana' : '' };
+  return null; };
 // ¿Lo que quiere agregar la IA ya está? "igual": no se agrega. "parecido": se propone sin tildar
 function procesosP3Repetido(nombre, filas, x) {
   const t = procesosP3Nombre(nombre), nombresDe = q => [q.tipo, q.p2 && q.p2.foto.nombre].filter(Boolean);
@@ -19193,7 +19301,7 @@ async function procesosP3Completar(etapa) {
     const valores = procesosP3ValoresEtapa(p, etapa), referencias = await procesosGetResumenesReferencias(), fichas = await procesosFichasTxt(p, ['equipos'], etapa), lecciones = procesosResumenLecciones(await procesosGetLecciones());
     const filasTxt = filas.map(q => `- id ${q.id}${q.p2 ? ' [DEL PASO 2: cantidad y capacidades fijas]' : ''}: ${q.cantidad} x ${q.tipo || '(sin nombre)'}${q.especificacion ? ' — ' + q.especificacion : ''}${q.modelo ? ' — Modelo: ' + q.modelo : ''}${q.justificacion ? ' [' + q.justificacion + ']' : ''}`).join('\n');
     const listaTxt = lista ? `\nLISTA CERRADA de equipos de la empresa para esta etapa (los adicionales solo pueden salir de acá, copiando el nombre exacto):\n${lista.map(q => `  - ${q.tipo_equipo}${q.cantidad_sugerida ? ' (cantidad sugerida: ' + q.cantidad_sugerida + ')' : ''}${q.caracteristicas ? ' — datos a definir en la especificación: ' + q.caracteristicas : ''}${procesosEquipoInfoTipoTxt(q)}`).join('\n')}\n` : libre ? '\nEs una unidad libre sin lista de la empresa: los adicionales los proponés con tu criterio.\n' : '\nNo hay lista de la empresa para esta etapa: NO propongas adicionales; solo completá y preguntá.\n';
-    const prompt = `Tenés la lista de equipos de la etapa "${etapa}" de una planta de tratamiento de efluentes. El diseñador YA decidió qué equipos principales van y sus capacidades (Paso 2). Tu trabajo es:\n1) COMPLETAR lo que falta en la especificación de cada equipo;\n2) proponer SOLO los equipos o accesorios que falten para que la etapa funcione;\n3) PREGUNTAR lo que haya que decidir.\nNo podés cambiar cantidades ni capacidades de los equipos que vienen del Paso 2, ni quitarlos: si algo te parece mal, preguntalo en "consultas". No pongas marcas ni modelos. No inventes valores que no salgan de los datos.\n\nLISTA ACTUAL:\n${filasTxt || '(vacía)'}\n${x.noVa.length ? '\nNO VAN (decidido por el diseñador): ' + x.noVa.join(', ') + '\n' : ''}${x.enOtra.length ? '\nCompartidos que usa esta etapa pero se listan en otra (no los agregues):\n' + x.enOtra.map(o => `- ${o.grupo} (se lista en ${o.etapa})`).join('\n') + '\n' : ''}${listaTxt}\nValores de diseño de la etapa:\n${valores || '(sin valores)'}\n\nInfo general del proyecto:\n${procesosResumenCampos(p)}${procesosCriteriosTxt(p)}${procesosRequerimientosDisenoTxt(p, 'equipos')}${h.material || h.geometria ? '\nMaterial y geometría de la unidad: ' + [h.material && (PROCESOS_MATERIALES[h.material] || h.material), h.geometria && (PROCESOS_GEOMETRIAS[h.geometria] || h.geometria)].filter(Boolean).join(', ') + '.\n' : ''}${referencias ? '\nProyectos de referencia:\n' + referencias + '\n' : ''}${fichas}${lecciones ? '\nLecciones aprendidas:\n' + lecciones + '\n' : ''}${procesosChatGeneralResumenTxt(p)}${PROCESOS_STEP3_REGLAS_ESPECIFICACION}`;
+    const prompt = `Tenés la lista de equipos de la etapa "${etapa}" de una planta de tratamiento de efluentes. El diseñador YA decidió qué equipos principales van y sus capacidades (Paso 2). Tu trabajo es:\n1) COMPLETAR lo que falta en la especificación de cada equipo;\n2) proponer SOLO los equipos o accesorios que falten para que la etapa funcione;\n3) PREGUNTAR lo que haya que decidir.\nNo podés cambiar cantidades ni capacidades de los equipos que vienen del Paso 2, ni quitarlos: si algo te parece mal, preguntalo en "consultas". No pongas marcas ni modelos. No inventes valores que no salgan de los datos.\n\nLISTA ACTUAL:\n${filasTxt || '(vacía)'}\n${x.noVa.length ? '\nNO VAN (decidido por el diseñador): ' + x.noVa.join(', ') + '\n' : ''}${x.enOtra.length ? '\nCompartidos que usa esta etapa pero se listan en otra (no los agregues):\n' + x.enOtra.map(o => `- ${o.grupo} (se lista en ${o.etapa})`).join('\n') + '\n' : ''}${listaTxt}\nValores de diseño de la etapa:\n${valores || '(sin valores)'}\n\nInfo general del proyecto:\n${procesosResumenCampos(p)}${procesosCriteriosTxt(p)}${procesosRequerimientosDisenoTxt(p, 'equipos')}${h.material || h.geometria ? '\nMaterial y geometría de la unidad: ' + [h.material && (PROCESOS_MATERIALES[h.material] || h.material), h.geometria && (PROCESOS_GEOMETRIAS[h.geometria] || h.geometria)].filter(Boolean).join(', ') + '.\n' : ''}${referencias ? '\nProyectos de referencia:\n' + referencias + '\n' : ''}${fichas}${lecciones ? '\nLecciones aprendidas:\n' + lecciones + '\n' : ''}${procesosChatGeneralResumenTxt(p)}${PROCESOS_STEP3_REGLAS_ESPECIFICACION}${procesosCriterioAireTxt(p, etapa)}`;
     const resp = await procesosIAFetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body: JSON.stringify({ model: procesosModelo(), max_tokens: 6000, tools: [PROCESOS_TOOL_COMPLETAR_EQUIPOS], tool_choice: { type: 'tool', name: PROCESOS_TOOL_COMPLETAR_EQUIPOS.name }, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }] }) });
     if (!resp.ok) { const err = await resp.json().catch(() => ({})); throw new Error((err.error && err.error.message) || 'Error de la IA'); }
     const data = await resp.json(), tu = (data.content || []).find(c => c.type === 'tool_use');
@@ -19223,7 +19331,8 @@ async function procesosP3Completar(etapa) {
       const enLista = permitido.get(procesosP3Nombre(tipo));
       if (!libre && !enLista) { notas.push(`No sumé "${tipo}": ${lista ? 'no está en la lista de la empresa para esta etapa' : 'esta etapa no tiene lista de la empresa'}.`); return; }
       const fila = { id: procesosNuevoId(), tipo: enLista || tipo, cantidad: Number(a.cantidad) > 0 ? Number(a.cantidad) : 1, especificacion: String(a.especificacion || ''), modelo: '', justificacion: String(a.justificacion || '') };
-      agregadas.push(fila); items.push(procesosP3Item({ k: 'agregar', fila, avisos: rep ? [rep.txt] : [], incluir: !rep }));
+      const crit = procesosCriterioAire(p, etapa, fila.tipo), avisos = [rep && rep.txt, crit].filter(Boolean);
+      agregadas.push(fila); items.push(procesosP3Item({ k: 'agregar', fila, avisos, incluir: !avisos.length }));
     });
     if (frenados) notas.push(`La IA quiso escribir ${frenados} dato(s) de caudal o presión en equipos del Paso 2: no se tomaron.`);
     // Marca y modelo desde los catálogos, sobre la lista como quedaría
@@ -19401,7 +19510,7 @@ function procesosStep2AuxiliaresDe(p, nombreEtapa) {
 // algún cambio real, o null si no se tocó nada (etapas/equipos no
 // encontrados, o "acciones_equipos" vacío).
 function procesosAplicarAccionesEquiposChat(p, acciones, op) {
-  const info = op || {}; info.noAgregados = []; info.perdidas = 0;   // lo que no se pudo hacer se le informa a quien llama
+  const info = op || {}; info.noAgregados = []; info.criterio = []; info.perdidas = 0;   // lo que no se pudo hacer se le informa a quien llama
   if (!acciones || !acciones.length) return null;
   const edBase = (p.equipos_data && p.equipos_data.etapas) || {};
   const ed = Object.assign({}, p.equipos_data);
@@ -19420,6 +19529,8 @@ function procesosAplicarAccionesEquiposChat(p, acciones, op) {
         const permitidos = plantillaMatch ? new Set(plantillaMatch.equipos.map(x => x.tipo_equipo.trim().toLowerCase())) : null;
         const fuera = !!permitidos && !permitidos.has(String(a.equipo.tipo).trim().toLowerCase()) && ![...permitidos].some(x => procesosP3Nombre(x) === procesosP3Nombre(a.equipo.tipo));
         if (fuera && !procesosP3Nombrado(a.equipo.tipo, info.pedido || '')) { info.noAgregados.push(String(a.equipo.tipo)); return; }
+        const crit = procesosCriterioAire(p, nombreEtapa, a.equipo.tipo);
+        if (crit && !procesosP3Nombrado(a.equipo.tipo, info.pedido || '')) { (info.criterio = info.criterio || []).push(`"${a.equipo.tipo}": ${crit}`); return; }
         e.equipos.push({ id: procesosNuevoId(), ofrecerPlantilla: fuera, tipo: a.equipo.tipo || '', cantidad: a.equipo.cantidad != null ? Number(a.equipo.cantidad) : 1, especificacion: a.equipo.especificacion || '', modelo: a.equipo.modelo || '', justificacion: a.equipo.justificacion || '' });
         cambios = true;
       } else if (a.tipo === 'editar' && a.equipoTipo && a.cambios) {
@@ -24849,7 +24960,7 @@ async function procesosStep3SugerirEquiposLibres(nombreEtapa, h, valoresEtapa, r
   const prompt = `Estás definiendo los equipos necesarios para la unidad de tratamiento "${nombreEtapa}" de un proyecto de tratamiento de efluentes — TODAVÍA SIN marca/modelo. Es una UNIDAD LIBRE (no tiene hoja en la planilla de la empresa ni plantilla de equipos: la hoja la creó una IA), así que NO hay una lista cerrada: proponé vos, con tu criterio de ingeniería, los equipos que hacen falta para que la unidad funcione (mezcla, bombeo, aireación, dosificación, instrumentación de nivel/caudal/pH/OD, válvulas principales, etc.), con la cantidad incluyendo reserva cuando corresponda.\n\nValores de diseño calculados para esta unidad:\n${valoresEtapa || '(sin valores)'}\n${h.libre && h.libre.metodologia ? '\nMetodología de la hoja: ' + h.libre.metodologia + '\n' : ''}${h.libre && (h.libre.supuestos || []).length ? '\nSupuestos de la hoja: ' + h.libre.supuestos.join('; ') + '\n' : ''}\nInfo general del proyecto:\n${procesosResumenCampos(p)}\n${h.material || h.geometria ? '\nMaterial y geometría de la unidad: ' + [h.material && (PROCESOS_MATERIALES[h.material] || h.material), h.geometria && (PROCESOS_GEOMETRIAS[h.geometria] || h.geometria)].filter(Boolean).join(', ') + '.\n' : ''}${referenciasTxt}${fichasTxt}${leccionesTxt}${procesosChatGeneralResumenTxt(p)}${PROCESOS_STEP3_REGLAS_ESPECIFICACION}\nNo dupliques equipos que ya pertenezcan a otra unidad del tren; solo los de esta.`;
   const resp = await procesosIAFetch('https://api.anthropic.com/v1/messages', {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-    body: JSON.stringify({ model: procesosModelo(), max_tokens: 4000, tools: [PROCESOS_TOOL_EQUIPOS_LIBRES], tool_choice: { type: 'tool', name: PROCESOS_TOOL_EQUIPOS_LIBRES.name }, messages: [{ role: 'user', content: [{ type: 'text', text: prompt + (await procesosEquiposPreparar(p), procesosEquiposPaso2Txt(p, nombreEtapa)) }] }] })
+    body: JSON.stringify({ model: procesosModelo(), max_tokens: 4000, tools: [PROCESOS_TOOL_EQUIPOS_LIBRES], tool_choice: { type: 'tool', name: PROCESOS_TOOL_EQUIPOS_LIBRES.name }, messages: [{ role: 'user', content: [{ type: 'text', text: prompt + (await procesosEquiposPreparar(p), procesosEquiposPaso2Txt(p, nombreEtapa)) + procesosCriterioAireTxt(p, nombreEtapa) }] }] })
   });
   if (!resp.ok) { const errBody = await resp.json().catch(() => ({})); throw new Error(errBody.error?.message || 'Error de la IA'); }
   const data = await resp.json();
@@ -24909,7 +25020,7 @@ async function procesosStep3SugerirEquiposCore(nombreEtapa) {
     const intentarSugerir = async (maxTokens) => {
       const resp = await procesosIAFetch('https://api.anthropic.com/v1/messages', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-        body: JSON.stringify({ model: procesosModelo(), max_tokens: maxTokens, messages: [{ role: 'user', content: [{ type: 'text', text: prompt + (await procesosEquiposPreparar(p), procesosEquiposPaso2Txt(p, nombreEtapa)) }] }] })
+        body: JSON.stringify({ model: procesosModelo(), max_tokens: maxTokens, messages: [{ role: 'user', content: [{ type: 'text', text: prompt + (await procesosEquiposPreparar(p), procesosEquiposPaso2Txt(p, nombreEtapa)) + procesosCriterioAireTxt(p, nombreEtapa) }] }] })
       });
       if (!resp.ok) { const errBody = await resp.json().catch(() => ({})); throw new Error(errBody.error?.message || 'Error de la IA'); }
       const data = await resp.json();
@@ -24957,6 +25068,7 @@ async function procesosP3GuardarSugerencia(p, nombreEtapa, nuevos) {
   const actuales = procesosP3Etapa(p, nombreEtapa).equipos, manuales = actuales.filter(q => q.aMano && String(q.tipo || '').trim());
   const yaCargado = f => manuales.find(q => procesosP3Nombre(q.tipo) === procesosP3Nombre(f.tipo));
   if (!procesosModoConsulta(p)) {
+    nuevos = nuevos.filter(f => { const c = procesosCriterioAire(p, nombreEtapa, f.tipo); if (c) notas.push(`No sumé "${f.tipo}". ${c}`); return !c; });
     nuevos = nuevos.filter(f => { const m = yaCargado(f); if (m) notas.push(`No sumé "${f.tipo}": ya lo tenés cargado a mano.`); return !m; });
     if (manuales.length) notas.push(`Se mantuvieron ${manuales.length} equipo(s) cargados o editados a mano.`);
     await procesosP3Mutar(p, nombreEtapa, e => { e.equipos = manuales.concat(nuevos); e.confirmada = false; e.propuesta = null; e.nota = notas.join('\n'); });
@@ -24964,7 +25076,8 @@ async function procesosP3GuardarSugerencia(p, nombreEtapa, nuevos) {
   }
   const items = actuales.map(q => procesosP3Item(Object.assign({ k: 'quitar', filaId: q.id, nombre: q.tipo }, manuales.includes(q) ? { avisos: ['Lo cargaste o lo editaste a mano.'], incluir: false } : {}))).concat(nuevos.map(f => {
     const m = yaCargado(f), r = m ? { txt: `Ya tenés "${m.tipo}" cargado a mano: si tildás este, queda repetido.` } : x && procesosP3Repetido(f.tipo, [], x);
-    return procesosP3Item({ k: 'agregar', fila: f, avisos: r ? [r.txt] : [], incluir: !r });
+    const avisos = [r && r.txt, procesosCriterioAire(p, nombreEtapa, f.tipo)].filter(Boolean);
+    return procesosP3Item({ k: 'agregar', fila: f, avisos, incluir: !avisos.length });
   }));
   await procesosCatListos();
   const separados = procesosP3SepararModelos(items);
@@ -25138,6 +25251,7 @@ async function procesosStep3ChatSend(nombreEtapa, msgDirecto) {
     const extraChatTxt = (procesosP2Listo(p) ? procesosEquiposPaso2Txt(p, nombreEtapa) : '')
       + ((ePrev.equipos || []).some(e => e.p2) ? '\nLos equipos marcados [DEL PASO 2] los definió el diseñador: no cambies su cantidad, sus caudales ni sus presiones, ni los elimines, salvo que te lo pida expresamente.\n' : '')
       + (plantillaMatch && plantillaMatch.equipos.length ? '\nEXCEPCIÓN A LA LISTA CERRADA: si el usuario te pide expresamente agregar un equipo que no está en la lista, agregalo con el nombre que usó y aclará en "reply" que está fuera de la lista de la empresa. Nunca lo hagas por iniciativa propia.\n' : '')
+      + procesosCriterioAireTxt(procesosCurrentProyecto, nombreEtapa)
       + (consulta ? '\nMODO CONSULTA: tus "acciones" NO se aplican solas, el diseñador las ve como propuesta y decide. Proponé solo lo que pidió. Si el pedido es ambiguo o hay más de una forma razonable de resolverlo, preguntá en "reply" y devolvé "acciones":[]. En "reply" no digas que ya hiciste el cambio.\n' : '');
     const prompt = procesosPromptFill(templateStep3Chat, { nombreEtapa, valoresEtapa: valoresEtapa || '(sin valores)', requerimientosTxt: procesosRequerimientosDisenoTxt(procesosCurrentProyecto, 'equipos'), marcasTxt: procesosMarcasEquiposTxt(procesosCurrentProyecto), listado, historialTxt, equiposDocTxt, archivosProyectoTxt, plantillaChatTxt, reglasChatTxt, chatGeneralTxt, msg }) + extraChatTxt;
     const resp = await procesosIAFetch('https://api.anthropic.com/v1/messages', {
@@ -25165,12 +25279,12 @@ async function procesosStep3ChatSend(nombreEtapa, msgDirecto) {
     const op = { pedido: procesosP3Pedido(msg, anterior && anterior.content), perdidas: 0 };
     await procesosP3Mutar(p, nombreEtapa, e => {
       const items = procesosP3ItemsDeAcciones(e, parsed.acciones, permitidosChat, nombreEtapa, op);
-      let noAgregados = [];
+      let noAgregados = [], porCriterio = [];
       if (items.length) {
         if (consulta) { const lista = procesosP3SumarItems(e.propuesta && e.propuesta.items, items); e.propuesta = lista.length ? { items: lista, nota: (e.propuesta && e.propuesta.nota) || 'Pedido por el chat de la etapa.' } : null; }
-        else { noAgregados = items.filter(i => i.noPedido).map(i => i.fila.tipo); procesosP3AplicarItems(e, items.filter(i => !i.noPedido)); }
+        else { noAgregados = items.filter(i => i.noPedido).map(i => i.fila.tipo); porCriterio = items.filter(i => i.criterio && !i.noPedido).map(i => `"${i.fila.tipo}": ${i.criterio}`); procesosP3AplicarItems(e, items.filter(i => !i.noPedido && !i.criterio)); }
       }
-      const avisoTxt = procesosP3NoAgregadosTxt(noAgregados, op.perdidas);
+      const avisoTxt = procesosP3NoAgregadosTxt(noAgregados, op.perdidas, porCriterio);
       e.chat = ePrev.chat.concat([{ role: 'assistant', content: (parsed.reply || '(sin respuesta)') + (consulta && items.length ? '\n\n📝 Quedó como propuesta arriba de la lista: revisala y aplicala.' : '') + (avisoTxt ? '\n\n' + avisoTxt : '') }]);
     });
 
@@ -27119,7 +27233,7 @@ async function procesosChatSend() {
     // proyecto tal cual (comportamiento de antes, para no romper proyectos
     // que ya vienen categorizando por nombre).
     const categoriaMail = p.categoria || p.nombre;
-    const instrucciones = `Este es el contexto del proyecto sobre el que vamos a chatear:\n${contexto}${plantasCompactasTxt}${archivosProyectoTxt}${docsRefTxt}${catalogoTxt}${equiposDocTxtGeneral}\nA partir de ahora respondeme como asistente de este proyecto, en español.\n\nRespondé SIEMPRE con JSON válido (sin backticks ni texto extra), con esta forma exacta: {"respuesta":"...tu respuesta conversacional...","necesita_documentos":false,"necesita_mails":false,"proyecto_catalogo_solicitado":null,"actualizaciones_generales":{},"actualizaciones_corrientes":{},"acciones_equipos":[],"acciones_layout":[],"derivar_a_step2":null}. Este formato es obligatorio en TODAS tus respuestas de este chat, sin excepción, sin importar cuántos mensajes lleve la conversación — nunca respondas en texto plano suelto.\n${puedePedirDocs ? `- Si para responder necesitás revisar el contenido completo de ${carpeta ? 'los documentos originales del cliente, ' : ''}algún documento de referencia de la lista de arriba que ya esté analizado, o los documentos de un proyecto puntual de la base de proyectos anteriores (si tiene carpeta vinculada y ya analizada), poné "necesita_documentos":true y dejá "respuesta" vacío — te los voy a adjuntar en un segundo mensaje para que respondas de nuevo con este mismo formato. Si es un proyecto de la base de proyectos anteriores, poné además su nombre EXACTO (tal como figura en la lista de arriba) en "proyecto_catalogo_solicitado"; si no, dejalo en null.\n- Si algo que te piden figura en las listas de arriba pero está marcado como "SIN analizar todavía" (o sin descripción/resumen ni carpeta con contenido cacheado), NO lo inventes ni digas que no existe — contale al usuario que existe pero todavía no fue analizado, y que alguien tiene que abrirlo/correr "Generar resumen" o "Procesar pendientes" en Cfg Procesos IA para que vos puedas leerlo.\n` : ''}${puedePedirMails ? `- Este proyecto puede tener mails de Outlook categorizados con la categoría exacta ("${categoriaMail}"). Si para responder te serviría revisar esos mails (para saber qué pidió o aclaró el cliente, el estado de una consulta a un proveedor, etc.), poné "necesita_mails":true y dejá "respuesta" vacío — te los voy a adjuntar en un segundo mensaje (con el texto de sus adjuntos PDF/Word/Excel/imagen si tienen) para que respondas de nuevo con este mismo formato. No lo pidas si la consulta no tiene nada que ver con la correspondencia del proyecto.\n` : ''}- Los campos generales ya extraídos son: ${nombresGenerales}. Si alguno cambió o estaba mal, corregilo en "actualizaciones_generales" (string por campo).\n- Las corrientes de efluente ya extraídas son: ${descCorrientes}. Si un parámetro de alguna corriente cambió o estaba mal, corregilo en "actualizaciones_corrientes" con la forma {"NombreCorriente":{"NombreParametro":{"valor":...,"unidad":...,"limite_normativo":...,"fuente":"..."}}} — en "fuente" indicá de dónde salió el nuevo valor (ej. "corregido por el usuario en el chat" si te lo dijo directamente, o el documento puntual si lo vino a buscar ahí). En ambos casos contale al usuario qué actualizaste en "respuesta". Si no hay nada para actualizar, dejá ambos objetos vacíos.\n- Etapas del Paso 3 con equipos cargados: ${etapasTxt}. Si el usuario te pide agregar, sacar o ajustar un equipo de alguna de esas etapas (ej. "cambiá el modelo del soplador de LA", "sacá la bomba de reserva de SBR"), hacelo con "acciones_equipos": [{"etapa":"<nombre EXACTO de la etapa>","tipo":"agregar"|"editar"|"eliminar","equipoTipo":"<tipo EXACTO del equipo ya cargado, para editar/eliminar>","equipo":{"tipo":"...","cantidad":1,"especificacion":"...","modelo":"...","justificacion":"..."} (solo para agregar),"cambios":{...} (solo para editar, los campos que cambian)}]. Para "agregar", el "tipo" tiene que ser EXACTAMENTE uno de los ya configurados como equipo posible para esa etapa (los mismos que ya aparecen en "Equipos definidos por etapa" de arriba u otros de la misma lista cerrada de esa etapa) — si no estás seguro de cuáles son válidos para esa etapa, no agregues nada y sugerile al usuario ir al chat de esa etapa puntual en Paso 3. EXCEPCIÓN: si el usuario te pide expresamente un equipo que no está en esa lista, agregalo con el nombre que usó y aclará en "respuesta" que está fuera de la lista de la empresa; nunca lo hagas por iniciativa propia. Para "editar"/"eliminar", "equipoTipo" tiene que matchear el "tipo" de un equipo que YA figura en esa etapa (ver "Equipos definidos por etapa"). Cada acción se aplica sola — si una etapa no existe o un equipo no matchea, esa acción en particular no hace nada (no rompe las demás). Cuando hagas una acción, contale al usuario qué cambiaste en "respuesta". NUNCA digas en "respuesta" que ya actualizaste, agregaste o corregiste un equipo (ni des un detalle del equipo "actualizado" como si ya estuviera guardado) salvo que hayas puesto la acción correspondiente en "acciones_equipos" en ESTA MISMA respuesta — si te falta un dato para poder hacerlo (ej. no sabés la lista cerrada de tipos válidos de esa etapa), decilo explícitamente y no apliques nada, en vez de inventar que ya quedó hecho.\n- Si el usuario te pide mover, correr, agrandar o achicar algo del FLOWSHEET (el dibujo de "Flowsheet de equipos" del Paso 3 — ej. "corré el sedimentador más a la derecha", "achicá el pozo de bombeo", "agrandá la bomba del reactor anóxico"), usá "acciones_layout": [{"tipo":"mover_etapa","etapa":"<nombre EXACTO de la etapa>","dx":40,"dy":0}] para mover una unidad entera (dx/dy en píxeles aproximados, positivo=derecha/abajo), {"tipo":"escalar_etapa","etapa":"...","factor":1.3} para agrandar (factor>1) o achicar (factor<1) una unidad entera, {"tipo":"mover_equipo","etapa":"...","equipoTipo":"<tipo EXACTO o parte del tipo del equipo>","dx":...,"dy":...} o {"tipo":"escalar_equipo","etapa":"...","equipoTipo":"...","factor":...} para un equipo puntual dentro de una etapa, o {"tipo":"reacomodar_todo"} si te piden resetear todos los movimientos manuales. Estas acciones son solo de POSICIÓN/TAMAÑO visual del dibujo — nunca cambian el diseño ni los equipos en sí. No inventes nombres de etapa o equipo: usá los que ya figuran en "Etapas del Paso 3 con equipos cargados" de arriba.\n${PROCESOS_STEP3_REGLAS_ESPECIFICACION}\n- Si el pedido es sobre los VALORES DE DISEÑO de una unidad del Paso 2 (una celda de la planilla de cálculo — caudal, dimensión, eficiencia, cualquier dato o resultado que veas en "Diseño del proyecto definido" más arriba), no lo resuelvas vos acá: usá "derivar_a_step2":{"hoja":"<nombre EXACTO de la unidad, tal como figura en 'Diseño del proyecto definido'>","mensaje":"<el pedido del usuario, reformulado en una instrucción autosuficiente — sin referencias tipo 'eso' o 'lo de antes' a esta conversación>"}. Eso se lo pasa directo al chat de esa unidad puntual, que tiene el detalle celda por celda de su planilla — vos no tenés esa información acá, así que no inventes ni calcules el valor vos mismo. Dejá "derivar_a_step2" en null si no aplica. Solo se puede derivar a una unidad que YA figura en "Diseño del proyecto definido" (si el Paso 2 todavía no está armado, avisale al usuario que primero tiene que terminarlo desde la pantalla de Paso 2).\n\nATENCIÓN especial si vas a completar o corregir un "limite_normativo" a partir de un documento de normativa: esos documentos suelen tener tablas con columnas distintas según el tipo de vuelco/destino (ej. "Colectora Cloacal", "Cond. Pluv. o cuerpo de agua superficial", "Absorción por el suelo"). Fijate primero cuál es el "Tipo de vuelco" de este proyecto (está en el contexto de arriba) y usá EXCLUSIVAMENTE el valor de esa columna en la fila de ese parámetro — verificá letra por letra que el número que vas a poner esté realmente en esa intersección fila×columna, no en una fila o columna vecina. NUNCA agregues condiciones ni valores que no estén escritos literalmente en el documento, y NUNCA uses un valor de tu conocimiento previo sobre esa normativa aunque te resulte familiar — usá exclusivamente lo que está escrito en el texto del documento que te adjunte. Si no podés identificar con certeza la columna correcta, no completes ese campo — explicaselo al usuario en "respuesta" en vez de adivinar.`;
+    const instrucciones = `Este es el contexto del proyecto sobre el que vamos a chatear:\n${contexto}${plantasCompactasTxt}${archivosProyectoTxt}${docsRefTxt}${catalogoTxt}${equiposDocTxtGeneral}\nA partir de ahora respondeme como asistente de este proyecto, en español.\n\nRespondé SIEMPRE con JSON válido (sin backticks ni texto extra), con esta forma exacta: {"respuesta":"...tu respuesta conversacional...","necesita_documentos":false,"necesita_mails":false,"proyecto_catalogo_solicitado":null,"actualizaciones_generales":{},"actualizaciones_corrientes":{},"acciones_equipos":[],"acciones_layout":[],"derivar_a_step2":null}. Este formato es obligatorio en TODAS tus respuestas de este chat, sin excepción, sin importar cuántos mensajes lleve la conversación — nunca respondas en texto plano suelto.\n${puedePedirDocs ? `- Si para responder necesitás revisar el contenido completo de ${carpeta ? 'los documentos originales del cliente, ' : ''}algún documento de referencia de la lista de arriba que ya esté analizado, o los documentos de un proyecto puntual de la base de proyectos anteriores (si tiene carpeta vinculada y ya analizada), poné "necesita_documentos":true y dejá "respuesta" vacío — te los voy a adjuntar en un segundo mensaje para que respondas de nuevo con este mismo formato. Si es un proyecto de la base de proyectos anteriores, poné además su nombre EXACTO (tal como figura en la lista de arriba) en "proyecto_catalogo_solicitado"; si no, dejalo en null.\n- Si algo que te piden figura en las listas de arriba pero está marcado como "SIN analizar todavía" (o sin descripción/resumen ni carpeta con contenido cacheado), NO lo inventes ni digas que no existe — contale al usuario que existe pero todavía no fue analizado, y que alguien tiene que abrirlo/correr "Generar resumen" o "Procesar pendientes" en Cfg Procesos IA para que vos puedas leerlo.\n` : ''}${puedePedirMails ? `- Este proyecto puede tener mails de Outlook categorizados con la categoría exacta ("${categoriaMail}"). Si para responder te serviría revisar esos mails (para saber qué pidió o aclaró el cliente, el estado de una consulta a un proveedor, etc.), poné "necesita_mails":true y dejá "respuesta" vacío — te los voy a adjuntar en un segundo mensaje (con el texto de sus adjuntos PDF/Word/Excel/imagen si tienen) para que respondas de nuevo con este mismo formato. No lo pidas si la consulta no tiene nada que ver con la correspondencia del proyecto.\n` : ''}- Los campos generales ya extraídos son: ${nombresGenerales}. Si alguno cambió o estaba mal, corregilo en "actualizaciones_generales" (string por campo).\n- Las corrientes de efluente ya extraídas son: ${descCorrientes}. Si un parámetro de alguna corriente cambió o estaba mal, corregilo en "actualizaciones_corrientes" con la forma {"NombreCorriente":{"NombreParametro":{"valor":...,"unidad":...,"limite_normativo":...,"fuente":"..."}}} — en "fuente" indicá de dónde salió el nuevo valor (ej. "corregido por el usuario en el chat" si te lo dijo directamente, o el documento puntual si lo vino a buscar ahí). En ambos casos contale al usuario qué actualizaste en "respuesta". Si no hay nada para actualizar, dejá ambos objetos vacíos.\n- Etapas del Paso 3 con equipos cargados: ${etapasTxt}. Si el usuario te pide agregar, sacar o ajustar un equipo de alguna de esas etapas (ej. "cambiá el modelo del soplador de LA", "sacá la bomba de reserva de SBR"), hacelo con "acciones_equipos": [{"etapa":"<nombre EXACTO de la etapa>","tipo":"agregar"|"editar"|"eliminar","equipoTipo":"<tipo EXACTO del equipo ya cargado, para editar/eliminar>","equipo":{"tipo":"...","cantidad":1,"especificacion":"...","modelo":"...","justificacion":"..."} (solo para agregar),"cambios":{...} (solo para editar, los campos que cambian)}]. Para "agregar", el "tipo" tiene que ser EXACTAMENTE uno de los ya configurados como equipo posible para esa etapa (los mismos que ya aparecen en "Equipos definidos por etapa" de arriba u otros de la misma lista cerrada de esa etapa) — si no estás seguro de cuáles son válidos para esa etapa, no agregues nada y sugerile al usuario ir al chat de esa etapa puntual en Paso 3. EXCEPCIÓN: si el usuario te pide expresamente un equipo que no está en esa lista, agregalo con el nombre que usó y aclará en "respuesta" que está fuera de la lista de la empresa; nunca lo hagas por iniciativa propia. Para "editar"/"eliminar", "equipoTipo" tiene que matchear el "tipo" de un equipo que YA figura en esa etapa (ver "Equipos definidos por etapa"). Cada acción se aplica sola — si una etapa no existe o un equipo no matchea, esa acción en particular no hace nada (no rompe las demás). Cuando hagas una acción, contale al usuario qué cambiaste en "respuesta". NUNCA digas en "respuesta" que ya actualizaste, agregaste o corregiste un equipo (ni des un detalle del equipo "actualizado" como si ya estuviera guardado) salvo que hayas puesto la acción correspondiente en "acciones_equipos" en ESTA MISMA respuesta — si te falta un dato para poder hacerlo (ej. no sabés la lista cerrada de tipos válidos de esa etapa), decilo explícitamente y no apliques nada, en vez de inventar que ya quedó hecho.\n- Si el usuario te pide mover, correr, agrandar o achicar algo del FLOWSHEET (el dibujo de "Flowsheet de equipos" del Paso 3 — ej. "corré el sedimentador más a la derecha", "achicá el pozo de bombeo", "agrandá la bomba del reactor anóxico"), usá "acciones_layout": [{"tipo":"mover_etapa","etapa":"<nombre EXACTO de la etapa>","dx":40,"dy":0}] para mover una unidad entera (dx/dy en píxeles aproximados, positivo=derecha/abajo), {"tipo":"escalar_etapa","etapa":"...","factor":1.3} para agrandar (factor>1) o achicar (factor<1) una unidad entera, {"tipo":"mover_equipo","etapa":"...","equipoTipo":"<tipo EXACTO o parte del tipo del equipo>","dx":...,"dy":...} o {"tipo":"escalar_equipo","etapa":"...","equipoTipo":"...","factor":...} para un equipo puntual dentro de una etapa, o {"tipo":"reacomodar_todo"} si te piden resetear todos los movimientos manuales. Estas acciones son solo de POSICIÓN/TAMAÑO visual del dibujo — nunca cambian el diseño ni los equipos en sí. No inventes nombres de etapa o equipo: usá los que ya figuran en "Etapas del Paso 3 con equipos cargados" de arriba.\n${PROCESOS_STEP3_REGLAS_ESPECIFICACION}\n- Si el pedido es sobre los VALORES DE DISEÑO de una unidad del Paso 2 (una celda de la planilla de cálculo — caudal, dimensión, eficiencia, cualquier dato o resultado que veas en "Diseño del proyecto definido" más arriba), no lo resuelvas vos acá: usá "derivar_a_step2":{"hoja":"<nombre EXACTO de la unidad, tal como figura en 'Diseño del proyecto definido'>","mensaje":"<el pedido del usuario, reformulado en una instrucción autosuficiente — sin referencias tipo 'eso' o 'lo de antes' a esta conversación>"}. Eso se lo pasa directo al chat de esa unidad puntual, que tiene el detalle celda por celda de su planilla — vos no tenés esa información acá, así que no inventes ni calcules el valor vos mismo. Dejá "derivar_a_step2" en null si no aplica. Solo se puede derivar a una unidad que YA figura en "Diseño del proyecto definido" (si el Paso 2 todavía no está armado, avisale al usuario que primero tiene que terminarlo desde la pantalla de Paso 2).\n\nATENCIÓN especial si vas a completar o corregir un "limite_normativo" a partir de un documento de normativa: esos documentos suelen tener tablas con columnas distintas según el tipo de vuelco/destino (ej. "Colectora Cloacal", "Cond. Pluv. o cuerpo de agua superficial", "Absorción por el suelo"). Fijate primero cuál es el "Tipo de vuelco" de este proyecto (está en el contexto de arriba) y usá EXCLUSIVAMENTE el valor de esa columna en la fila de ese parámetro — verificá letra por letra que el número que vas a poner esté realmente en esa intersección fila×columna, no en una fila o columna vecina. NUNCA agregues condiciones ni valores que no estén escritos literalmente en el documento, y NUNCA uses un valor de tu conocimiento previo sobre esa normativa aunque te resulte familiar — usá exclusivamente lo que está escrito en el texto del documento que te adjunte. Si no podés identificar con certeza la columna correcta, no completes ese campo — explicaselo al usuario en "respuesta" en vez de adivinar.${procesosCriterioAireTxt(p, procesosStep3EtapasConfirmadas(p))}`;
     // "instrucciones" es idéntico entre mensajes de la MISMA charla (mismo
     // proyecto, misma info ya extraída) — con cache_control, Anthropic lo
     // guarda de su lado y cobra bastante menos por él del segundo mensaje
@@ -27251,7 +27365,7 @@ async function procesosChatSend() {
     const edNuevo = consultaGral ? (propGral && propGral.ed) : procesosAplicarAccionesEquiposChat(p, parsed.acciones_equipos, opGral);
     if (edNuevo) fieldsToSave.equipos_data = edNuevo;
     if (propGral) p.chat_historial[p.chat_historial.length - 1].content += `\n\n📝 Dejé ${propGral.n} cambio(s) de equipos como propuesta en el Paso 3 (${propGral.etapas.join(', ')}). Todavía no se aplicaron: revisalos ahí.`;
-    const avisoGral = procesosP3NoAgregadosTxt(opGral.noAgregados || [], opGral.perdidas);
+    const avisoGral = procesosP3NoAgregadosTxt(opGral.noAgregados || [], opGral.perdidas, opGral.criterio);
     if (avisoGral) p.chat_historial[p.chat_historial.length - 1].content += '\n\n' + avisoGral;
     // Acciones de layout (mover/escalar en el Flowsheet): se aplican sobre
     // edNuevo si ya se tocó equipos_data en este mismo turno, o directo
