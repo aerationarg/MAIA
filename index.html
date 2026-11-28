@@ -466,7 +466,7 @@
     <div class="login-card">
       <div class="login-logo">
         <img src="icons/logo-aeration.png" alt="Aeration Argentina" />
-        <h1>MAIA <span id="maia-build-label">v.9</span></h1>
+        <h1>MAIA <span id="maia-build-label">v.10</span></h1>
         <p>Manejo de Aeration con IA</p>
       </div>
       <div id="login-error" class="login-error" style="display:none"></div>
@@ -523,7 +523,7 @@
       <img src="icons/logo-aeration.png" alt="Aeration" class="sidebar-logo" id="sidebar-logo-img" />
       <div class="sidebar-header-row">
         <div class="sidebar-header-text">
-          <h1>MAIA <span id="maia-build-label">v.9</span></h1>
+          <h1>MAIA <span id="maia-build-label">v.10</span></h1>
           <p>Manejo de Aeration con IA</p>
         </div>
         <button class="sidebar-toggle desktop-only" onclick="toggleSidebar()" title="Colapsar/expandir"><svg viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg></button>
@@ -13164,6 +13164,9 @@ const PROC_V2_DEMANDAS = [
   { clase: 'aire', nombre: 'Soplantes', q: /^aire que necesita/, p: /^presion que necesita/, salvoSi: /^aire simultaneo que necesita/ },
   { clase: 'aire', nombre: 'Soplantes de membranas', q: /^aire de membranas/, p: /^presion del aire de membranas/ },
   { clase: 'otro', nombre: 'Aireadores', aireadores: true, q: /^aireadores todas las unidades/, potencia: /^potencia de cada aireador instalado/ },
+  { clase: 'otro', nombre: 'Agitadores', agitadores: true, q: /^agitadores todas las unidades/, necesaria: /^potencia de mezcla( con agitadores)?$/, potencia: /^potencia de cada agitador instalado/ },
+  { clase: 'otro', nombre: 'Agitador del coagulador', unico: true, q: /^potencia del agitador coagulador/, necesaria: /^volumen util coagulador$/ },
+  { clase: 'otro', nombre: 'Agitador del floculador', unico: true, q: /^potencia del agitador floculador/, necesaria: /^volumen util floculador$/ },
   { clase: 'bombeo', nombre: 'Bombas de elevación', q: /^caudal a bombear$/, p: /^altura manometrica$/ },
   { clase: 'bombeo', nombre: 'Bombas de alimentación a la planta', q: /^caudal a bombear hacia la planta/, p: /^altura manometrica de esa bomba/ },
   { clase: 'bombeo', nombre: 'Bombas de recirculación de lodos', q: /^recirculacion de lodos total/, horas: 24 },
@@ -13182,6 +13185,7 @@ const PROC_V2_DEMANDAS = [
   { clase: 'dosificacion', nombre: 'Dosificadora de polímero', q: /^polimero puro por hora/ },
 ];
 const procesosCeldaSistema = model => model && model.cells.find(c => /^sistema de (mezcla y )?aireacion/.test(procesosNormTxt(c.label)));
+const procesosSistemaMecanico = sis => sis >= 3 && sis <= 6;   // sumergible, superficial, jet (6 = mezclador, planillas anteriores). 1, 2 y 7 (tubos perforados) llevan soplante
 const PROC_AIREADORES_NOMBRE = { 3: 'Aireadores sumergibles', 4: 'Aireadores superficiales', 5: 'Aireadores tipo jet / eyector', 6: 'Mezcladores sumergibles' };
 // nombre = la unidad: hace falta para saber qué sistema de aireación está elegido y cuántos aireadores pide
 function procesosDemandasDetectadas(model, nombre) {
@@ -13192,13 +13196,25 @@ function procesosDemandasDetectadas(model, nombre) {
   return PROC_V2_DEMANDAS.map(d => {
     const q = buscar(d.q); if (!q || (d.salvoSi && buscar(d.salvoSi))) return null;
     const pr = d.p && buscar(d.p);
+    // Agitadores: aparecen si la hoja pide potencia de mezcla; la cantidad sale de la hoja cuando está cargada la potencia de cada uno
+    if (d.agitadores) {
+      const nec = buscar(d.necesaria), kw = nec ? valor(nec.c.ref) : null; if (!(kw > 0)) return null;
+      const n = valor(q.c.ref), pot = buscar(d.potencia);
+      return Object.assign({ clase: 'otro', nombre: d.nombre, demanda: { ref: q.c.ref }, presion: null, potencia: pot ? { ref: pot.c.ref } : null, horas: '', cantidad: n > 0 ? n : 1, reserva: 0, cantidadDeHoja: true },
+        n > 0 ? {} : { motivo: `La hoja pide ${Math.round(kw * 100) / 100} kW de mezcla: cargá la potencia de catálogo de cada agitador para saber cuántos van.` });
+    }
+    // Coagulador y floculador llevan su agitador desde que tienen volumen, aunque todavía falte la densidad de potencia
+    if (d.unico) {
+      const vol = buscar(d.necesaria), kw = valor(q.c.ref); if (!(kw > 0) && !(vol && valor(vol.c.ref) > 0)) return null;
+      return Object.assign({ clase: 'otro', nombre: d.nombre, demanda: { ref: q.c.ref }, presion: null, potencia: { ref: q.c.ref }, horas: '', cantidad: 1, reserva: 0 }, kw > 0 ? {} : { motivo: 'Falta la densidad de potencia en la hoja para saber la potencia del agitador.' });
+    }
     if (d.aireadores) {
-      const n = valor(q.c.ref); if (!(sis >= 3 && n > 0)) return null;
+      const n = valor(q.c.ref); if (!(procesosSistemaMecanico(sis) && n > 0)) return null;
       const pot = buscar(d.potencia);
       return { clase: 'otro', nombre: PROC_AIREADORES_NOMBRE[sis] || d.nombre, demanda: { ref: q.c.ref }, presion: null, potencia: pot ? { ref: pot.c.ref } : null, horas: '', cantidad: n, reserva: 0, cantidadDeHoja: true };
     }
     // sin difusores (o sin aire) no hay soplante que proponer, salvo que el aireador pida aire
-    if (d.nombre === 'Soplantes' && sis != null && (sis >= 3 || sis === 0) && !(valor(q.c.ref) > 0)) return null;
+    if (d.nombre === 'Soplantes' && sis != null && (procesosSistemaMecanico(sis) || sis === 0) && !(valor(q.c.ref) > 0)) return null;
     return { clase: d.clase, nombre: d.nombre, demanda: { ref: q.c.ref }, presion: pr ? { ref: pr.c.ref } : null, horas: d.horas || '' };
   }).filter(Boolean);
 }
@@ -13206,7 +13222,7 @@ async function procesosEquiposDetectar(nombre) {
   const det = procesosDemandasDetectadas(procesosStep2State.hojaModels[nombre], nombre); let n = 0;
   await procesosUnidadGuardar(nombre, h => {
     const ya = new Set(procesosEquiposDe(h).map(e => e.demanda && e.demanda.ref).filter(Boolean));
-    const nuevos = det.filter(d => !ya.has(d.demanda.ref)).map(d => procesosEquipoNuevo(Object.assign({ reserva: 1 }, d, { origen: 'planilla', motivo: 'La planilla declara esta necesidad.' }))); n = nuevos.length;
+    const nuevos = det.filter(d => !ya.has(d.demanda.ref)).map(d => procesosEquipoNuevo(Object.assign({ reserva: 1 }, d, { origen: 'planilla', motivo: d.motivo || 'La planilla declara esta necesidad.' }))); n = nuevos.length;
     if (n) { h.equipos = procesosEquiposDe(h).concat(nuevos); h.equiposConfirmados = false; }
   });
   procesosStep2RenderHojaPanel();
@@ -13232,9 +13248,9 @@ async function procesosEquiposProponer(nombre) {
     const otras = procesosUnidadesTren(p).filter(n => n !== nombre).map(n => { const r = procesosEquiposResumenUnidad(p, n); return `- ${n}: ${r.length ? r.join('; ') : '(sin equipos definidos)'}`; }).join('\n');
     await procesosEquiposPlantillaCargar(); const pm = procesosEquiposPlantillaDeEtapa(nombre);
     const plantilla = pm && pm.equipos.length ? pm.equipos.map(e => `- ${e.tipo_equipo}${e.cuando ? ' (cuándo: ' + String(e.cuando).replace(/\s+/g, ' ').slice(0, 160) + ')' : ''}`).join('\n') : '';
-    const det = procesosDemandasDetectadas(model, nombre).map(d => `- ${d.nombre} [${d.clase}]: ${d.cantidadDeHoja ? 'cantidad de equipos (' + d.cantidad + ') en ' + d.demanda.ref + (d.potencia ? ', potencia de cada uno en ' + d.potencia.ref : '') : 'caudal en ' + d.demanda.ref}${d.presion ? ', presión/altura en ' + d.presion.ref : ''}`).join('\n');
+    const det = procesosDemandasDetectadas(model, nombre).map(d => `- ${d.nombre} [${d.clase}]: ${d.cantidadDeHoja ? 'cantidad de equipos (' + d.cantidad + ') en ' + d.demanda.ref + (d.potencia ? ', potencia de cada uno en ' + d.potencia.ref : '') : d.clase === 'otro' ? 'potencia en ' + d.demanda.ref : 'caudal en ' + d.demanda.ref}${d.presion ? ', presión/altura en ' + d.presion.ref : ''}`).join('\n');
     const yaUsuario = procesosEquiposDe(h).filter(e => e.origen === 'usuario' || e.editado);
-    const prompt = `Definí los EQUIPOS de la unidad "${nombre}" de una planta de tratamiento, para que el diseñador los revise ANTES de dar por cerrado el diseño.\nREGLAS:\n- Cada equipo se define en UN solo lugar. Si varias unidades usan la misma máquina (soplantes, bombas, dosificadoras), es "compartido" y todas usan el MISMO nombre de grupo. Una misma bomba también puede dar dos servicios (ej. recircular y purgar): dos equipos de bombeo en el mismo grupo, marcando "alterna" si no son a la vez.\n- Difusores, parrillas, agitadores, barredores y similares son propios de la unidad.\n- Para lo que necesita cada equipo usá SOLO celdas existentes de la hoja; si la hoja no lo calcula, dejá la celda vacía (no inventes valores).\n- Poné como "no_va" lo que suele llevar este tipo de unidad pero en este caso no corresponde, con el motivo.\n- No pongas marcas ni modelos.\n- Si hay una decisión abierta (compartir o no, qué funciona a la vez, tipo de equipo, reservas), preguntala en "preguntas".\n\nForma: ${h.geometria || 'sin definir'}; material: ${h.material || 'sin definir'}.\n${procesosCriteriosTxt(p)}\nCELDAS DE LA HOJA (ref | nombre | valor actual):\n${celdas}\n${det ? '\nNecesidades que la planilla declara:\n' + det : ''}\n${plantilla ? '\nEquipos habituales de la empresa para esta etapa (preferí estos nombres):\n' + plantilla : ''}\n\nGRUPOS COMPARTIDOS QUE YA EXISTEN:\n${grupos || '(ninguno)'}\n\nEQUIPOS DE LAS OTRAS UNIDADES:\n${otras || '(no hay otras unidades)'}${yaUsuario.length ? '\n\nEl diseñador ya cargó o corrigió estos equipos de esta unidad: NO los repitas ni los cambies:\n' + yaUsuario.map(e => '- ' + e.nombre).join('\n') : ''}\n\n${procesosResumenCampos(p)}`;
+    const prompt = `Definí los EQUIPOS de la unidad "${nombre}" de una planta de tratamiento, para que el diseñador los revise ANTES de dar por cerrado el diseño.\nREGLAS:\n- Cada equipo se define en UN solo lugar. Si varias unidades usan la misma máquina (soplantes, bombas, dosificadoras), es "compartido" y todas usan el MISMO nombre de grupo. Una misma bomba también puede dar dos servicios (ej. recircular y purgar): dos equipos de bombeo en el mismo grupo, marcando "alterna" si no son a la vez.\n- Difusores, parrillas, agitadores, barredores y similares son propios de la unidad.\n- Aireación y mezcla (criterio de la empresa): en lodos activados (LA), MBBR, MBR y digestor SIEMPRE va aire (soplante o aireador) y la mezcla la da ese aire: NO propongas agitadores ni mezcladores en esas unidades. En un SBR los agitadores van solo para la fase sin aire. En anóxico, coagulación, floculación y ecualizador pueden ir cuando la hoja los pide o van sin aire. Si la hoja tiene elegido soplante + tubos perforados (se usa en MBBR), va la parrilla de tubos perforados y NO difusores.\n- Para lo que necesita cada equipo usá SOLO celdas existentes de la hoja; si la hoja no lo calcula, dejá la celda vacía (no inventes valores).\n- Poné como "no_va" lo que suele llevar este tipo de unidad pero en este caso no corresponde, con el motivo.\n- No pongas marcas ni modelos.\n- Si hay una decisión abierta (compartir o no, qué funciona a la vez, tipo de equipo, reservas), preguntala en "preguntas".\n\nForma: ${h.geometria || 'sin definir'}; material: ${h.material || 'sin definir'}.\n${procesosCriteriosTxt(p)}\nCELDAS DE LA HOJA (ref | nombre | valor actual):\n${celdas}\n${det ? '\nNecesidades que la planilla declara:\n' + det : ''}\n${plantilla ? '\nEquipos habituales de la empresa para esta etapa (preferí estos nombres):\n' + plantilla : ''}\n\nGRUPOS COMPARTIDOS QUE YA EXISTEN:\n${grupos || '(ninguno)'}\n\nEQUIPOS DE LAS OTRAS UNIDADES:\n${otras || '(no hay otras unidades)'}${yaUsuario.length ? '\n\nEl diseñador ya cargó o corrigió estos equipos de esta unidad: NO los repitas ni los cambies:\n' + yaUsuario.map(e => '- ' + e.nombre).join('\n') : ''}\n\n${procesosResumenCampos(p)}`;
     const resp = await procesosIAFetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body: JSON.stringify({ model: procesosModelo(), max_tokens: 4000, tools: [PROCESOS_TOOL_EQUIPOS_UNIDAD], tool_choice: { type: 'tool', name: PROCESOS_TOOL_EQUIPOS_UNIDAD.name }, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }] }) });
     if (!resp.ok) { const e = await resp.json().catch(() => ({})); throw new Error((e.error && e.error.message) || 'Error de la IA'); }
     const data = await resp.json(), tu = (data.content || []).find(c => c.type === 'tool_use'), crudos = ((tu && tu.input && tu.input.equipos) || []).filter(e => e && e.nombre);
@@ -13277,7 +13293,7 @@ function procesosEquipoFilaHtml(nombre, e, model, p) {
     ${e.situacion === 'propio' ? `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:5px"><span class="hint" style="margin:0">En servicio</span>${numI('cantidad', e.cantidad)}<span class="hint" style="margin:0">Reserva</span>${numI('reserva', e.reserva)}</div>` : ''}
     ${e.situacion === 'compartido' ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:5px"><span class="hint" style="margin:0">Grupo</span><select style="width:auto;font-size:12.5px;padding:4px 8px" onchange="${set('servicioId')}"><option value="">— elegir —</option>${grupos.map(s => `<option value="${s.id}" ${e.servicioId === s.id ? 'selected' : ''}>${esc(s.nombre)}</option>`).join('')}<option value="__nuevo__">＋ Grupo nuevo</option></select><label style="margin:0;display:flex;gap:4px;align-items:center;font-size:12.5px" title="Marcalo si NO funciona al mismo tiempo que los otros del grupo: no se suma, se toma el mayor de los que alternan"><input type="checkbox" style="width:auto" ${e.alterna ? 'checked' : ''} onchange="${set('alterna', 'this.checked')}" /> Alterna (no es a la vez)</label></div>` : ''}
     ${e.situacion !== 'no_va' && e.clase !== 'otro' ? `<div style="margin-top:5px;display:flex;flex-direction:column;gap:4px">${procesosDemandaHtml(nombre, e, 'demanda', e.clase === 'aire' ? 'Aire que pide' : e.clase === 'bombeo' ? 'Caudal que pide' : 'Dosis que pide', e.clase === 'aire' ? 'Nm3/h' : e.clase === 'bombeo' ? 'm3/h' : 'kg/h', model)}${c && c.porDia ? `<div style="display:flex;gap:6px;align-items:center"><span class="hint" style="margin:0;min-width:104px">Horas por día</span>${numI('horas', e.horas === '' ? 24 : e.horas)}<span class="hint" style="margin:0">→ ${esc(procesosNum(c.q))} m3/h</span></div>` : ''}${e.clase === 'aire' || e.clase === 'bombeo' ? procesosDemandaHtml(nombre, e, 'presion', e.clase === 'aire' ? 'Presión' : 'Altura manométrica', e.clase === 'aire' ? 'mbar' : 'mca', model) : ''}</div>` : ''}
-    ${e.motivo ? `<div class="hint" style="margin:4px 0 0;font-size:11.5px">${esc(e.motivo)}</div>` : ''}${cambio ? `<div style="font-size:12px;color:var(--red);font-weight:600;margin-top:3px">⚠ Lo que pide cambió desde que confirmaste los equipos: revisalo.${e.cantidadDeHoja ? ' La hoja ahora pide ' + esc(String((procesosDemandaLeer(nombre, e.demanda) || {}).v || 0)) + ' aireador(es): cambiá la cantidad si corresponde.' : ''}</div>` : ''}</div>`;
+    ${e.motivo ? `<div class="hint" style="margin:4px 0 0;font-size:11.5px">${esc(e.motivo)}</div>` : ''}${cambio ? `<div style="font-size:12px;color:var(--red);font-weight:600;margin-top:3px">⚠ Lo que pide cambió desde que confirmaste los equipos: revisalo.${e.cantidadDeHoja ? ' La hoja ahora pide ' + esc(String((procesosDemandaLeer(nombre, e.demanda) || {}).v || 0)) + ' equipo(s) de este tipo: cambiá la cantidad si corresponde.' : ''}</div>` : ''}</div>`;
 }
 function procesosUnidadComoEsHtml(nombre, h, model) {
   const p = procesosCurrentProyecto; if (PROC_V2_AUX.includes(nombre) && procesosEsPlanillaV2()) return '';
@@ -13503,7 +13519,7 @@ const procesosEstadoTxt = d => !d ? '' : d.estado === 'segura' ? '✓ No cambia 
 function procesosBloquesDeHoja(nombre) {
   const st = procesosStep2State, model = st.hojaModels[nombre]; if (!model || !procesosEsPlanillaV2()) return [];
   const h = (((procesosCurrentProyecto.diseno_data || {}).hojas) || {})[nombre] || {}, ws = st.workbook.Sheets[h.hojaBase || nombre]; if (!ws) return [];
-  const selector = k => k === 'forma' ? procesosCeldaForma(model) : k === 'mezcla' ? model.cells.find(c => /^tipo de mezcla/.test(procesosNormTxt(c.label))) : k === 'sis' ? procesosCeldaSistema(model) : null;
+  const selector = k => k === 'forma' ? procesosCeldaForma(model) : k === 'mezcla' ? model.cells.find(c => /^tipo de mezcla/.test(procesosNormTxt(c.label))) : k === 'sis' ? procesosCeldaSistema(model) : k === 'agit' ? model.cells.find(c => /^lleva agitadores/.test(procesosNormTxt(c.label))) : null;
   const out = [];
   model.cells.forEach(c => {
     if (c.extra) return;
