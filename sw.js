@@ -1,4 +1,4 @@
-const CACHE = 'maia-v2';
+const CACHE = 'maia-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -7,7 +7,8 @@ const ASSETS = [
 
 self.addEventListener('install', e => {
   e.waitUntil(
-    caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting())
+    // 'reload': que la copia para usar sin conexión salga del servidor y no de la cache del navegador
+    caches.open(CACHE).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())
   );
 });
 
@@ -66,13 +67,20 @@ self.addEventListener('fetch', e => {
   if (new URL(e.request.url).origin !== self.location.origin) return;
   if (e.request.method !== 'GET') return;
 
+  // Lo que se pide sin cache (el chequeo de versión publicada, index.html?v=...) va directo a la red:
+  // no se guarda ni se contesta con una copia.
+  if (e.request.cache === 'no-store') return;
+
   // HTML/navegación: siempre pedir a la red primero para no quedar pegado
   // a una versión vieja cacheada; si no hay red, cae al cache offline.
   if (e.request.mode === 'navigate' || e.request.url.endsWith('.html')) {
     e.respondWith(
-      fetch(e.request).then(resp => {
-        const clone = resp.clone();
-        caches.open(CACHE).then(c => c.put(e.request, clone));
+      // 'no-cache': siempre preguntarle al servidor (GitHub Pages deja guardar la página 10 minutos)
+      fetch(e.request, { cache: 'no-cache' }).then(resp => {
+        if (resp.ok) {
+          const clone = resp.clone();
+          caches.open(CACHE).then(c => c.put(e.request, clone));
+        }
         return resp;
       }).catch(() => caches.match(e.request))
     );
