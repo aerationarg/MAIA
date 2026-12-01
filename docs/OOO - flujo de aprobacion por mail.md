@@ -1,113 +1,210 @@
 # Fuera de oficina: aprobar desde el mail con Power Automate
 
-> **DESACTUALIZADA, no armar el flujo con esta guía.** Describe la lista "OOO Solicitudes", que no se usa: desde la v.7 MAIA lee y guarda en la lista "Calendario", con otras columnas. Se rehace antes de armar el flujo.
+Cuando alguien envía una solicitud desde MAIA, a quien coordina su sector le llega un mail con **Aprobar / Rechazar**. Si aprueba, le llega lo mismo a RR.HH. La respuesta se escribe sola en la lista **Calendario** y MAIA la muestra.
 
-Objetivo: que cuando alguien envía una solicitud desde MAIA, al coordinador le llegue un mail de **aprobación** (con los botones Aprobar / Rechazar) y, cuando el coordinador aprueba, lo mismo le llegue a la coordinadora de RR.HH. La respuesta se escribe sola en la lista de SharePoint y MAIA la muestra.
+Es un flujo **nuevo**. El del formulario viejo no se toca.
 
-No hace falta agregar columnas a la lista ni tocar nada del flujo viejo (el que se dispara con el formulario): este es un flujo **nuevo**, que mira la lista "OOO Solicitudes".
+> Esta guía no se probó en un Power Automate real. Si algo falla, abrí la ejecución en el historial del flujo y copiá el error del paso en rojo.
 
-## Cómo funciona
+**Importante para pegar expresiones:** donde dice *expresión*, se pega en la pestaña **Expresión (fx)** del campo, sin `@` adelante. La única que lleva `@` es la condición del desencadenador. En cada paso, **cambiale el nombre a la acción** como se indica (⋯ → Cambiar nombre), sin espacios ni tildes: las expresiones usan esos nombres.
+
+## 0. Antes de empezar
+
+1. **Cuenta dueña del flujo:** tiene que poder editar la lista Calendario.
+2. **Historial de versiones:** en la lista, marcá una fila → ⋯ → tiene que aparecer **Historial de versiones**. El paso 2 lo necesita. Si no aparece, hay que activar el control de versiones antes de seguir.
+
+## 1. Desencadenador
+
+Power Automate → **Crear** → **Flujo de nube automatizado**. Nombre: **MAIA - Aprobacion Fuera de oficina**.
+
+Desencadenador: **SharePoint → Cuando se crea o se modifica un elemento**
+- Dirección del sitio: `https://aerationargentina.sharepoint.com/sites/VacacionesyLicencias`
+- Nombre de la lista: **Calendario**
+
+En el desencadenador → **Configuración** → **Condiciones del desencadenador** → agregar:
 
 ```
-MAIA crea / cambia un ítem en la lista  →  el flujo salta si el estado es
-pendiente_coord o pendiente_rrhh  →  manda el approval por mail  →
-al responder, el flujo actualiza el ítem (Estado, Rta…, Fecha…, Coment…)  →
-MAIA lo ve al abrir la solapa (o con el botón ↻)
+@startsWith(coalesce(triggerOutputs()?['body/Estado'],''),'pendiente_')
 ```
 
-- Si alguien aprueba **desde MAIA** primero, el flujo, cuando le contesten el mail, se da cuenta de que ya no corresponde y no pisa nada.
-- Si el coordinador aprueba (por mail o por MAIA), el ítem pasa a `pendiente_rrhh` y el flujo vuelve a saltar y le manda el approval a RR.HH.
-- Si se rechaza (por mail o por MAIA), la persona lo corrige y lo reenvía desde MAIA: el ítem vuelve a `pendiente_coord` con una ronda más y el flujo manda otro approval.
+Así solo salta con solicitudes de MAIA que esperan aprobación. Lo del formulario viejo no tiene Estado.
 
-## Armado del flujo (Power Automate → Mis flujos → Nuevo flujo → Flujo de nube automatizado)
+**No actives el "Control de simultaneidad".** Cada ejecución queda esperando la respuesta del mail: si se limita a una por vez, una solicitud sin contestar frena a todas las demás.
 
-Nombre sugerido: **MAIA – Aprobación de Fuera de oficina**
+## 2. Ver si es una novedad
 
-### 1. Disparador
-**SharePoint → Cuando se crea o modifica un elemento**
-- Dirección del sitio: el de Vacaciones y Licencias (`aerationargentina.sharepoint.com/sites/VacacionesyLicencias`).
-- Nombre de la lista: **OOO Solicitudes** (si más adelante MAIA apunta a otra lista, se cambia acá).
+Sin este paso, cualquier cambio en una fila pendiente mandaría otro mail de aprobación (el propio MAIA modifica la fila apenas la crea, para completar "Empleado (N)").
 
-Dentro del disparador, **⋯ → Configuración**:
-- **Control de simultaneidad**: activar, grado de paralelismo **1**.
-- **Condiciones del desencadenador** (agregar una, tal cual):
+**a)** **SharePoint → Obtener cambios de un elemento o un archivo (solo propiedades)** (en inglés, *Get changes for an item or a file (properties only)*). Nombre: **Cambios**
+- Sitio y lista: los mismos del desencadenador.
+- Id: contenido dinámico **ID**.
+- Desde: contenido dinámico **Token de inicio de la ventana del desencadenador** (*Trigger Window Start Token*).
+- Hasta: vacío.
+
+**b)** **Control → Condición**. Nombre: **EsNovedad**
+- Izquierda (*expresión*):
   ```
-  @or(equals(triggerOutputs()?['body/Estado'],'pendiente_coord'),equals(triggerOutputs()?['body/Estado'],'pendiente_rrhh'))
+  or(equals(outputs('Cambios')?['body/ColumnHasChanged/Estado'],true),equals(triggerOutputs()?['body/{VersionNumber}'],'1.0'))
   ```
+- Operador: **es igual a**
+- Derecha (*expresión*): `true`
+- Rama **Si es falso**: **Control → Terminar**, estado **Cancelado**.
+- Rama **Si es verdadero**: vacía.
 
-### 2. Variables (tres acciones "Inicializar variable", tipo Cadena)
+Todo lo que sigue va **debajo de la condición**, no adentro.
 
-| Nombre | Valor (pestaña Expresión) |
+## 3. Datos y variables
+
+**a)** **Operación de datos → Redactar**. Nombre: **Datos**. Entradas (*expresión*):
+
+```
+json(triggerOutputs()?['body/DatosMAIA'])
+```
+
+**b)** **Variables → Inicializar variable**. Nombre de la variable: `etapa`, tipo **Cadena**. Valor (*expresión*):
+
+```
+if(equals(triggerOutputs()?['body/Estado'],'pendiente_coord'),'coord','rrhh')
+```
+
+**c)** Otra **Inicializar variable**: `aprobadores`, tipo **Cadena**. Valor (*expresión*):
+
+```
+if(equals(variables('etapa'),'coord'),replace(triggerOutputs()?['body/AprobCoord'],',',';'),'MAIL-DE-RRHH')
+```
+
+Cambiá `MAIL-DE-RRHH` por el mail de quien aprueba en RR.HH. (si son varias personas, separadas por `;`). El del coordinador sale solo de la columna `AprobCoord`.
+
+## 4. Aprobación
+
+**Aprobaciones → Iniciar y esperar una aprobación**. Nombre: **Aprobacion**
+- Tipo: **Aprobar o rechazar: el primero en responder**
+- Título (*expresión*):
+  ```
+  concat('Fuera de oficina: ',outputs('Datos')?['nombre'],' - ',triggerOutputs()?['body/TipoSolicitud'],' (',if(equals(variables('etapa'),'coord'),'coordinador','RR.HH.'),')')
+  ```
+- Asignado a: la variable **aprobadores**
+- Detalles: escribí los rótulos y, al lado de cada uno, insertá lo que indica la tabla. Dejá una línea en blanco entre renglones.
+
+  | Rótulo | Qué va al lado |
+  |---|---|
+  | `Persona:` | *expresión* `outputs('Datos')?['nombre']` |
+  | `Sector:` | *expresión* `outputs('Datos')?['sector']` |
+  | `Tipo:` | contenido dinámico **TipoSolicitud** |
+  | `Desde:` | *expresión* `formatDateTime(triggerOutputs()?['body/FechaInicio'],'dd/MM/yyyy')` |
+  | `Hasta:` | *expresión* `formatDateTime(triggerOutputs()?['body/FechaFinal'],'dd/MM/yyyy')` |
+  | `Días:` | *expresión* `concat(string(outputs('Datos')?['dias']),' ',if(equals(outputs('Datos')?['regimen'],'habiles'),'hábiles','corridos'))` |
+  | `Comentarios:` | contenido dinámico **Comentarios** |
+  | `Envío número:` | *expresión* `outputs('Datos')?['ronda']` |
+
+- Vínculo del elemento: `https://aerationarg.github.io/MAIA/` · Descripción: `Abrir MAIA`
+
+En la acción → **Configuración** → **Tiempo de espera** (Timeout): `P29D`. Una ejecución dura como máximo 30 días.
+
+## 5. Si el mail vence sin respuesta
+
+La solicitud **sigue pendiente** y se puede resolver desde MAIA. Esta rama solo avisa.
+
+1. En el **+** debajo de **Aprobacion** → **Agregar una rama paralela**.
+2. En la rama nueva: **Office 365 Outlook → Enviar un correo electrónico (V2)**. Nombre: **AvisoVencido**
+   - Para: variable **aprobadores**
+   - Asunto: `Sigue pendiente una solicitud de Fuera de oficina`
+   - Cuerpo: `El mail de aprobación venció. La solicitud sigue pendiente: aprobala o rechazala en MAIA, solapa Fuera de oficina, Para aprobar.`
+3. En **AvisoVencido** → **Configurar ejecución posterior** (Run after): marcá **solo** "ha agotado el tiempo de espera" y desmarcá "es correcto".
+
+Los pasos que siguen van en la **rama original**, debajo de **Aprobacion**.
+
+## 6. Comprobar que sigue igual
+
+Por si se resolvió o cambió desde MAIA mientras el mail esperaba.
+
+**a)** **SharePoint → Obtener elemento**. Nombre: **ElementoActual**. Mismo sitio y lista, Id: **ID** del desencadenador.
+
+**b)** **Control → Condición**. Nombre: **SigueIgual**
+- Izquierda (*expresión*):
+  ```
+  and(equals(outputs('ElementoActual')?['body/Estado'],triggerOutputs()?['body/Estado']),equals(outputs('ElementoActual')?['body/DatosMAIA'],triggerOutputs()?['body/DatosMAIA']))
+  ```
+- **es igual a** (*expresión*) `true`
+- **Si es falso**: **Terminar**, estado **Cancelado**.
+- **Si es verdadero**: vacía. Lo que sigue va debajo de la condición.
+
+## 7. El resultado
+
+Tres acciones **Redactar**, en este orden:
+
+| Nombre | Entradas (*expresión*) |
 |---|---|
-| `etapa` | `if(equals(triggerOutputs()?['body/Estado'],'pendiente_coord'),'coord','rrhh')` |
-| `aprobadores` | `if(equals(variables('etapa'),'coord'),replace(triggerOutputs()?['body/AprobCoord'],',',';'),'MAIL-DE-LA-COORDINADORA-DE-RRHH')` |
-| `ronda` | `string(triggerOutputs()?['body/Ronda'])` |
+| **Respuesta** | `if(equals(outputs('Aprobacion')?['body/outcome'],'Approve'),'Aprobado','Rechazado')` |
+| **Comentario** | `coalesce(first(outputs('Aprobacion')?['body/responses'])?['comments'],'')` |
+| **NuevoEstado** | `if(equals(outputs('Respuesta'),'Aprobado'),if(equals(variables('etapa'),'coord'),'pendiente_rrhh','aprobada'),'rechazada')` |
 
-En `aprobadores` reemplazá `MAIL-DE-LA-COORDINADORA-DE-RRHH` por el mail real (si son varias personas, separados por `;`). El coordinador del sector sale solo de la columna `AprobCoord`, que MAIA ya completa.
+## 8. Escribir en la lista
 
-### 3. Aprobación
-**Aprobaciones → Iniciar y esperar una aprobación**. Cambiale el nombre a la acción por **Aprobacion** (⋯ → Cambiar nombre; sin espacios ni tildes, así las expresiones de abajo funcionan).
-- Tipo de aprobación: **Aprobar o rechazar: el primero en responder**.
-- Título (expresión + texto): `Fuera de oficina (ronda <ronda>): <Title del ítem>`
-  Se arma con: `Fuera de oficina (ronda ` + variable `ronda` + `): ` + el campo **Title** del disparador.
-- Asignado a: la variable `aprobadores`.
-- Detalles (texto, acepta Markdown). Armalo con contenido dinámico del disparador:
-  ```
-  **Persona:** [EmpleadoNombre] ([Sector])
-  **Tipo:** [Tipo]
-  **Desde / hasta:** [Desde (texto)] al [Hasta (texto)]
-  **Días:** [Dias]
-  **Se superpone con otras ausencias o eventos:** [Superposicion]
-  **Cómo se gestiona:** [Gestion]
-  **Comentarios:** [Comentarios]
-  Etapa: [etapa] · Ronda: [Ronda]
-  ```
-- Vínculo del elemento: `https://aerationarg.github.io/MAIA/` · Descripción: `Abrir MAIA`.
-- Opcional: marcar **Habilitar notificaciones** y **Habilitar volver a asignar** si quieren que el coordinador pueda derivarlo.
+**Control → Condición**. Nombre: **EsCoordinador**: la variable **etapa** **es igual a** `coord`.
 
-### 4. Releer el ítem y comprobar que sigue pendiente
-**SharePoint → Obtener elemento** (cambiale el nombre a **ElementoActual**). Id: `ID` del disparador.
+Van **dos** acciones **SharePoint → Actualizar elemento**, una en cada rama. En las dos: mismo sitio y lista, Id: **ID** del desencadenador. Si pide **Título** (Empleado), poné el contenido dinámico **Título** del desencadenador.
 
-Después **Control → Condición** (cambiale el nombre a **SigueIgual**):
-```
-@and(equals(outputs('ElementoActual')?['body/Estado'],triggerOutputs()?['body/Estado']),equals(string(outputs('ElementoActual')?['body/Ronda']),variables('ronda')))
-```
-- **Si es falso**: acción **Terminar** → Estado "Cancelado", mensaje "Ya se resolvió desde MAIA". (Pasa cuando alguien aprobó desde MAIA antes de que respondan el mail.)
-- **Si es verdadero**: el paso 5.
+**Rama Si es verdadero** (nombre **ActualizarJefe**):
 
-### 5. Actualizar el ítem (rama "Si es verdadero")
-**SharePoint → Actualizar elemento**: sitio y lista iguales a los del disparador, Id = `ID` del disparador. Completá estos campos con expresiones (los demás dejalos vacíos):
-
-| Campo | Expresión |
+| Campo | Valor |
 |---|---|
-| **Estado** | `if(equals(outputs('Aprobacion')?['body/outcome'],'Approve'),if(equals(variables('etapa'),'coord'),'pendiente_rrhh','aprobada'),'rechazada')` |
-| **RtaCoord** | `if(equals(variables('etapa'),'coord'),if(equals(outputs('Aprobacion')?['body/outcome'],'Approve'),'Aprobado','Rechazado'),outputs('ElementoActual')?['body/RtaCoord'])` |
-| **FechaCoord** | `if(equals(variables('etapa'),'coord'),utcNow(),outputs('ElementoActual')?['body/FechaCoord'])` |
-| **ComentCoord** | `if(equals(variables('etapa'),'coord'),first(outputs('Aprobacion')?['body/responses'])?['comments'],outputs('ElementoActual')?['body/ComentCoord'])` |
-| **RtaRRHH** | `if(equals(variables('etapa'),'rrhh'),if(equals(outputs('Aprobacion')?['body/outcome'],'Approve'),'Aprobado','Rechazado'),outputs('ElementoActual')?['body/RtaRRHH'])` |
-| **FechaRRHH** | `if(equals(variables('etapa'),'rrhh'),utcNow(),outputs('ElementoActual')?['body/FechaRRHH'])` |
-| **ComentRRHH** | `if(equals(variables('etapa'),'rrhh'),first(outputs('Aprobacion')?['body/responses'])?['comments'],outputs('ElementoActual')?['body/ComentRRHH'])` |
+| Estado | *expresión* `outputs('NuevoEstado')` |
+| Rta Jefe | elegir **Escribir un valor personalizado** → *expresión* `outputs('Respuesta')` |
+| Fecha Jefe | *expresión* `utcNow()` |
+| Comentario Jefe | *expresión* `outputs('Comentario')` |
 
-Los textos `Aprobado` y `Rechazado` y los estados `pendiente_rrhh`, `aprobada`, `rechazada` tienen que escribirse **exactamente así** (minúsculas, con guion bajo): son los que MAIA entiende.
+**Rama Si es falso** (nombre **ActualizarRRHH**):
 
-Importante: no toques **Historial**. MAIA lo completa solo con lo que se respondió por mail (aparece como "Aprobó (coordinador, por mail)").
+| Campo | Valor |
+|---|---|
+| Estado | *expresión* `outputs('NuevoEstado')` |
+| Rta RRHH | **Escribir un valor personalizado** → *expresión* `outputs('Respuesta')` |
+| Fecha RRHH | *expresión* `utcNow()` |
+| Comentarios RRHH | *expresión* `outputs('Comentario')` |
 
-### 6. (Opcional) Avisarle a la persona por mail
-Después de actualizar, **Office 365 Outlook → Enviar un correo electrónico (V2)** a `EmpleadoEmail` con el resultado. Asunto sugerido: `Tu solicitud de Fuera de oficina: ` + Estado. Si lo agregan, MAIA no manda ese mail (solo la campanita cuando la resolución se hace desde MAIA).
+**Todos los demás campos, vacíos.** No toques `DatosMAIA`: MAIA agrega solo al historial lo que se respondió por mail.
 
-## Activar en MAIA
-1. En **Cfg → Fuera de oficina → Aprobación y avisos**, tildar **"Quien aprueba recibe un mail de aprobación de Power Automate"**. Así MAIA deja de mandarle mail a quien aprueba (le sigue avisando por la campanita) y no se duplica.
-2. Dejar **"Avisar por campanita y por mail"** como esté: sigue controlando los avisos a la persona que pidió.
+Cuando el coordinador aprueba, el Estado pasa a `pendiente_rrhh`, el flujo salta de nuevo y le manda la aprobación a RR.HH.
 
-## Probar
-1. Con el flujo **desactivado**, tildar la opción en MAIA no cambia nada del resto; activalo recién cuando esté armado.
-2. Enviar una solicitud de prueba desde MAIA (con un usuario cuyo coordinador seas vos o alguien de prueba). Tiene que llegar el approval al mail.
-3. Aprobar desde el mail: en MAIA (botón ↻) la solicitud pasa a "Pendiente de RR.HH." y llega el approval a RR.HH.
-4. Rechazar desde el mail: en MAIA queda "Rechazada" con el comentario, y se puede corregir y reenviar.
-5. Aprobar desde MAIA mientras el mail está pendiente, y después responder el mail: el flujo termina en "Cancelado" y no cambia nada.
+## 9. Avisarle a quien pidió
 
-## Si no anda
-- **No llega el approval:** ver el historial de ejecuciones del flujo. Si no salta, revisar la condición del disparador y que la lista sea la correcta.
-- **Salta pero falla "Actualizar elemento":** el dueño del flujo tiene que poder editar la lista.
-- **Hay dos approvals iguales:** SharePoint a veces avisa dos veces un cambio. Con el paralelismo en 1 y la comprobación del paso 4 no se pisan, pero el segundo mail puede llegar; basta con ignorarlo.
-- **Para otra lista (por ejemplo "Calendario"):** cambiar el nombre de la lista en el disparador y en "Obtener elemento"/"Actualizar elemento" y en Cfg de MAIA. Ojo: esa lista tendría que tener las columnas que MAIA usa (ver "Preparar la lista" en Cfg).
+Debajo de la condición **EsCoordinador**: **Office 365 Outlook → Enviar un correo electrónico (V2)**. Nombre: **AvisoPersona**
+- Para: contenido dinámico **Título** del desencadenador (puede figurar como **Empleado**; es el mail de la persona)
+- Asunto (*expresión*):
+  ```
+  concat('Tu solicitud de ',triggerOutputs()?['body/TipoSolicitud'],': ',if(equals(outputs('NuevoEstado'),'aprobada'),'autorizada',if(equals(outputs('NuevoEstado'),'rechazada'),'rechazada','aprobada por tu coordinador, falta RR.HH.')))
+  ```
+- Cuerpo: `Fechas:` + las expresiones de Desde y Hasta del paso 4, `Comentario:` + **Salidas** de **Comentario**, y `El detalle está en MAIA, solapa Fuera de oficina. Si fue rechazada, la podés corregir y reenviar desde ahí.`
+
+Guardá y pasá el **Comprobador de flujo**: tiene que dar sin errores.
+
+## 10. Activar en MAIA
+
+En **Cfg Fuera de oficina → Aprobación y avisos**, tildar las dos:
+- **Avisar por campanita y por mail**
+- **Quien aprueba recibe un mail de aprobación de Power Automate**
+
+Así, a quien aprueba MAIA le avisa solo por la campanita (el mail lo manda el flujo). Lo que se resuelve desde MAIA y las cancelaciones las avisa MAIA; lo que se resuelve desde el mail lo avisa el flujo.
+
+## Permisos de la lista (antes de habilitar "Nueva solicitud" a todos)
+
+MAIA lee y escribe con la cuenta de **cada persona**. El sitio es un grupo privado: quien no tenga acceso a la lista no puede ver sus días ni pedir. Que el flujo funcione no resuelve esto, porque el flujo usa la cuenta de su dueño.
+
+| Opción | Qué implica |
+|---|---|
+| Dar edición sobre la lista a todos | Simple, pero cualquiera puede modificar desde SharePoint las solicitudes de otros, o marcarse la suya como aprobada. |
+| Edición para todos **solo de lo que cada uno creó** (Configuración avanzada → permisos de nivel de elemento: leer todo, editar lo propio), y a coordinadores y RR.HH. un permiso sobre la lista que les deje editar todo (Diseño) | Nadie toca lo ajeno. Cada uno todavía podría editar su propia fila desde SharePoint; queda en el historial de versiones. Las filas del formulario viejo las creó el flujo, así que esas solo las podrían cancelar coordinadores o RR.HH. |
+
+Los permisos los cambia quien administra el sitio. Después de cambiarlos, probar con una persona que no sea miembro: abrir Fuera de oficina en MAIA.
+
+## Si algo falla
+
+| Síntoma | Revisar |
+|---|---|
+| No salta | La condición del desencadenador, la lista elegida y que la fila tenga `Estado` con `pendiente_…`. Puede tardar unos minutos. |
+| Falla **Cambios** | El control de versiones de la lista (paso 0). |
+| Siempre termina en **EsNovedad** | En la ejecución, mirá la salida de **Cambios** y elegí desde el contenido dinámico "Ha cambiado la columna: Estado". |
+| Falla **Datos** | La columna `DatosMAIA` tiene que ser de texto sin formato. |
+| Falla **Aprobacion** | Que `aprobadores` tenga mails válidos de la organización. |
+| Falla **Actualizar** | Que la cuenta dueña del flujo pueda editar la lista. |
