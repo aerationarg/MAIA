@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.5";
+  const APP_VERSION = "v.6";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -53258,6 +53258,48 @@ function oooCfgAjuste(email) {
   const d = prompt('Días a sumar (o restar con signo −), por ejemplo 2 o -1:'); if (d == null || isNaN(Number(d)) || String(d).trim() === '') return; const m = prompt('Motivo del ajuste:') || '';
   const p = (_oooCfg.personas[email] = _oooCfg.personas[email] || {}); (p.ajustes = p.ajustes || []).push({ fecha: oooIso(new Date()), dias: Number(d), motivo: m, por: (currentUser && currentUser.nombre) || '' }); oooCfgCambio(); oooCfgRender();
 }
+// Informe de las columnas de la lista anterior (solo lectura): nombre que se ve, nombre interno, tipo, opciones y si es obligatoria
+const OOO_COLS_VIEJA_NUEVAS = [['Estado', 'linea'], ['TipoSolicitud', 'linea'], ['AprobCoord', 'linea'], ['Comentarios', 'varias'], ['DatosMAIA', 'varias']];
+function oooColTipoTxt(c) {
+  if (c.text) return c.text.allowMultipleLines ? (c.text.textType === 'richText' ? 'varias líneas CON texto enriquecido' : 'varias líneas, texto sin formato') : 'una línea de texto';
+  if (c.choice) return `opciones: ${(c.choice.choices || []).join(' | ') || '(ninguna)'}${c.choice.allowTextEntry ? ' (permite escribir otra)' : ''}`;
+  if (c.personOrGroup) return `persona o grupo${c.personOrGroup.allowMultipleSelection ? ' (varias)' : ''}`;
+  if (c.dateTime) return c.dateTime.format === 'dateOnly' ? 'fecha' : 'fecha y hora';
+  const otros = { number: 'número', boolean: 'sí/no', lookup: 'búsqueda en otra lista', currency: 'moneda', calculated: 'calculada', hyperlinkOrPicture: 'vínculo o imagen' }, k = Object.keys(otros).find(x => c[x]);
+  return k ? otros[k] : 'tipo no informado por SharePoint';
+}
+const oooColPredet = c => { const d = c.defaultValue || {}, v = d.value != null && d.value !== '' ? d.value : d.formula; return v == null || v === '' ? '' : String(v); };
+function oooColumnasInforme(nombreLista, cols) {
+  const utiles = (cols || []).filter(c => !c.hidden && !c.readOnly && !['ContentType', 'Attachments'].includes(c.name));
+  const lineas = utiles.map(c => `- ${c.displayName} [interno: ${c.name}] · ${oooColTipoTxt(c)}${c.required ? ' · OBLIGATORIA' : ''}${oooColPredet(c) ? ` · valor predeterminado: ${oooColPredet(c)}` : ''}`);
+  const control = OOO_COLS_VIEJA_NUEVAS.map(([nombre, pide]) => {
+    const c = utiles.find(x => x.displayName === nombre); if (!c) return `✗ ${nombre}: no está`;
+    const mal = [];
+    if (!c.text) mal.push('tiene que ser de texto');
+    else if (pide === 'linea' && c.text.allowMultipleLines) mal.push('tiene que ser de una línea');
+    else if (pide === 'varias' && !c.text.allowMultipleLines) mal.push('tiene que ser de varias líneas');
+    else if (pide === 'varias' && c.text.textType === 'richText') mal.push('hay que desactivar el texto enriquecido');
+    if (c.required) mal.push('no tiene que ser obligatoria');
+    if (oooColPredet(c)) mal.push('no tiene que tener valor predeterminado');
+    return mal.length ? `✗ ${nombre}: ${mal.join('; ')}` : `✓ ${nombre}: bien`;
+  });
+  return `Lista "${nombreLista}"\n\nColumnas nuevas:\n${control.join('\n')}\n\nTodas las columnas:\n${lineas.join('\n')}`;
+}
+async function oooCfgColumnas() {
+  const out = document.getElementById('cfg-ooo-cols'); if (!out) return; out.innerHTML = '<p class="hint">Leyendo SharePoint…</p>';
+  try {
+    await getMsToken();
+    const cfg = await oooCfgCargar(), nombre = String(cfg.listaVieja || 'Calendario').trim(), sitio = await oooGraph('/sites/' + cfg.sitio), ls = await oooGraph(`/sites/${sitio.id}/lists?$select=id,displayName&$top=200`), l = (ls.value || []).find(x => x.displayName === nombre);
+    if (!l) throw new Error(`No encontré la lista "${nombre}" en el sitio.`);
+    const cols = (await oooGraph(`/sites/${sitio.id}/lists/${l.id}/columns?$top=200`)).value || [];
+    const txt = oooColumnasInforme(nombre, cols);
+    out.innerHTML = `<textarea id="cfg-ooo-cols-txt" readonly style="width:100%;min-height:320px;font-size:12px;font-family:monospace;margin-top:8px">${esc(txt)}</textarea><button class="btn btn-secondary btn-sm" onclick="oooCfgColumnasCopiar(this)">Copiar informe</button>`;
+  } catch (e) { out.innerHTML = `<p style="color:var(--red);font-size:13px">✕ ${esc(e.message)}</p>`; }
+}
+async function oooCfgColumnasCopiar(btn) {
+  const t = document.getElementById('cfg-ooo-cols-txt'); if (!t) return;
+  try { await navigator.clipboard.writeText(t.value); btn.textContent = '✓ Copiado'; } catch (e) { t.focus(); t.select(); btn.textContent = 'Seleccionado: copialo con Ctrl+C'; }
+}
 async function oooCfgPreparar() {
   const out = document.getElementById('cfg-ooo-prep'); out.innerHTML = ''; const log = t => { out.innerHTML += `<div>${esc(t)}</div>`; };
   try { _oooSp = null; await oooLista(true, log); log('✓ Todo listo.'); } catch (e) { out.innerHTML += `<div style="color:var(--red)">✕ ${esc(e.message)}</div>`; }
@@ -53279,8 +53321,9 @@ function oooCfgRender() {
     <label>Nombre de la lista</label><input value="${esc(cfg.lista)}" style="width:100%;margin-bottom:8px" onchange="oooCfgSet('lista',this.value.trim());_oooSp=null" />
     <label>Lista anterior (solo lectura)</label><input value="${esc(cfg.listaVieja || '')}" placeholder="Calendario" style="width:100%;margin-bottom:8px" onchange="oooCfgSet('listaVieja',this.value.trim())" />
     <label style="display:flex;gap:8px;align-items:center;cursor:pointer;margin-bottom:8px"><input type="checkbox" style="width:auto" ${cfg.usarVieja ? 'checked' : ''} onchange="oooCfgSet('usarVieja',this.checked)" /> Mostrarla en el calendario y en la vista de RR.HH. (y contarla en los saldos)</label>
-    <button class="btn btn-secondary btn-sm" onclick="oooCfgPreparar()">Preparar la lista (crea las columnas que falten)</button><div id="cfg-ooo-prep" class="hint" style="margin-top:8px"></div>
-    <p class="hint">Hay que iniciar sesión con Microsoft con una cuenta que pueda administrar la lista. Si la lista ya existe solo agrega lo que falta.</p></div>
+    <button class="btn btn-primary btn-sm" onclick="oooCfgColumnas()">Revisar columnas de la lista anterior (solo lee)</button><div id="cfg-ooo-cols"></div>
+    ${OOO_CARGA_ACTIVA ? `<button class="btn btn-secondary btn-sm" onclick="oooCfgPreparar()">Preparar la lista (crea las columnas que falten)</button><div id="cfg-ooo-prep" class="hint" style="margin-top:8px"></div>
+    <p class="hint">Hay que iniciar sesión con Microsoft con una cuenta que pueda administrar la lista. Si la lista ya existe solo agrega lo que falta.</p>` : ''}</div>
   <div class="card"><div class="card-label">Régimen y período</div>
     <label>Se cuentan</label><select style="width:100%;margin-bottom:8px" onchange="oooCfgSet('regimen',this.value);oooCfgRender()"><option value="corridos" ${cfg.regimen === 'corridos' ? 'selected' : ''}>Días corridos (14 / 21 / 28 / 35)</option><option value="habiles" ${cfg.regimen === 'habiles' ? 'selected' : ''}>Días hábiles (10 / 15 / 20 / 25)</option></select>
     <label>Escala en días corridos — "años de antigüedad:días"</label><input value="${esc(oooEscalaTxt(cfg.escalaCorridos))}" style="width:100%;margin-bottom:8px" onchange="oooCfgSet('escalaCorridos',oooEscalaLeer(this.value))" />
