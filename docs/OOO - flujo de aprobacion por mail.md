@@ -4,6 +4,14 @@ Cuando alguien envía una solicitud desde MAIA, a quien coordina su sector le ll
 
 Es un flujo **nuevo**. El del formulario viejo no se toca.
 
+## Cómo conviven aprobar desde el mail y desde MAIA
+
+Las dos formas escriben lo mismo en la lista (`Estado` y las columnas de respuesta). MAIA y el flujo se enteran uno del otro **a través de la lista**:
+
+- **Aprueban por mail:** el flujo escribe en la lista y MAIA lo ve al abrir Fuera de oficina o con el botón ↻. Queda en el historial como "Aprobó (coordinador, por mail)".
+- **Aprueban desde MAIA:** MAIA escribe en la lista y el flujo, que salta con cada cambio de `Estado`, manda el mail siguiente. Si el coordinador aprueba en MAIA, a RR.HH. le llega igual su mail de aprobación.
+- **Límite:** el mail que ya se había enviado **no se puede retirar** de la bandeja de quien aprueba. Si responde después de que se resolvió en MAIA, el flujo no cambia nada (paso 6) y le avisa por mail.
+
 > Esta guía no se probó en un Power Automate real. Si algo falla, abrí la ejecución en el historial del flujo y copiá el error del paso en rojo.
 
 **Importante para pegar expresiones:** donde dice *expresión*, se pega en la pestaña **Expresión (fx)** del campo, sin `@` adelante. La única que lleva `@` es la condición del desencadenador. En cada paso, **cambiale el nombre a la acción** como se indica (⋯ → Cambiar nombre), sin espacios ni tildes: las expresiones usan esos nombres.
@@ -126,7 +134,9 @@ Por si se resolvió o cambió desde MAIA mientras el mail esperaba.
   and(equals(outputs('ElementoActual')?['body/Estado'],triggerOutputs()?['body/Estado']),equals(outputs('ElementoActual')?['body/DatosMAIA'],triggerOutputs()?['body/DatosMAIA']))
   ```
 - **es igual a** (*expresión*) `true`
-- **Si es falso**: **Terminar**, estado **Cancelado**.
+- **Si es falso**, dos acciones:
+  1. **Office 365 Outlook → Enviar un correo electrónico (V2)**. Para (*expresión*): `first(outputs('Aprobacion')?['body/responses'])?['responder']?['email']`. Asunto: `Esa solicitud ya estaba resuelta`. Cuerpo: `Respondiste el mail de una solicitud que ya se había resuelto o cambiado desde MAIA. Tu respuesta no cambió nada.`
+  2. **Terminar**, estado **Cancelado**.
 - **Si es verdadero**: vacía. Lo que sigue va debajo de la condición.
 
 ## 7. El resultado
