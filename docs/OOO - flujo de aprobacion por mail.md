@@ -1,5 +1,7 @@
 # Fuera de oficina: aprobar desde el mail con Power Automate
 
+> **DESACTUALIZADA, no armar el flujo con esta guía.** Describe la lista "OOO Solicitudes", que no se usa: desde la v.7 MAIA lee y guarda en la lista "Calendario", con otras columnas. Se rehace antes de armar el flujo.
+
 Objetivo: que cuando alguien envía una solicitud desde MAIA, al coordinador le llegue un mail de **aprobación** (con los botones Aprobar / Rechazar) y, cuando el coordinador aprueba, lo mismo le llegue a la coordinadora de RR.HH. La respuesta se escribe sola en la lista de SharePoint y MAIA la muestra.
 
 No hace falta agregar columnas a la lista ni tocar nada del flujo viejo (el que se dispara con el formulario): este es un flujo **nuevo**, que mira la lista "OOO Solicitudes".
