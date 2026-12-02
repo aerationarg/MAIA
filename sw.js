@@ -1,4 +1,4 @@
-const CACHE = 'maia-v8';
+const CACHE = 'maia-v9';
 const ASSETS = [
   './',
   './index.html',
@@ -82,7 +82,7 @@ self.addEventListener('fetch', e => {
           caches.open(CACHE).then(c => c.put(e.request, clone));
         }
         return resp;
-      }).catch(() => caches.match(e.request))
+      }).catch(() => caches.match(e.request, { ignoreSearch: true }))
     );
     return;
   }
