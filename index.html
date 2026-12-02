@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.9";
+  const APP_VERSION = "v.10";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -1588,6 +1588,12 @@
         <p style="font-size:13px;color:var(--text2);margin-bottom:10px">Lee la hoja "Hallazgos" y crea en MAIA los que no están cerrados ni desestimados, para que las áreas los manejen desde acá. Los que ya están cargados se saltean (se puede repetir sin duplicar). El Excel no se modifica: sigue igual hasta que alguien edite el hallazgo en MAIA y SGI lo apruebe.</p>
         <button class="btn btn-primary btn-sm" onclick="hallazgosImportarPrevia()">Revisar qué se va a cargar</button>
         <div id="cfg-hallazgos-import" style="margin-top:10px"></div>
+      </div>
+      <div class="card">
+        <div class="card-label">Sincronizar con el Excel</div>
+        <p style="font-size:13px;color:var(--text2);margin-bottom:10px">Si alguien cambió o agregó hallazgos directo en el Excel, esto los compara con MAIA y te deja elegir cuáles traer. No toca el Excel: solo actualiza MAIA. Los que tienen cambios sin revisar en MAIA se saltean.</p>
+        <button class="btn btn-primary btn-sm" onclick="hallazgosSincPrevia()">Comparar con el Excel</button>
+        <div id="cfg-hallazgos-sync" style="margin-top:10px"></div>
       </div>
     </div>
 
@@ -5838,6 +5844,15 @@ function hallazgosFilasExcel(valores) {
   });
   return out;
 }
+const hallazgosPayloadNuevo = (x, ahora) => Object.assign({}, x.campos, { empresa: currentEmpresa, creado_por: currentUser.id, creado_por_nombre: HALLAZGOS_IMPORTADO, asignado_a: null, asignado_a_nombre: null, asignado_a_email: null, estado: 'insertado', ha_id: x.ha_id, ha_row: x.ha_row, insertado_at: ahora, completado_at: ahora, created_at: x.creado ? x.creado + 'T12:00:00Z' : ahora });
+async function hallazgosExcelFilas() {
+  await hallazgosLoadCfg(); const cfg = getHallazgosCfg();
+  if (!cfg.excelId) throw new Error('Primero seleccioná el Excel en la tarjeta de arriba.');
+  const token = await getMsToken();
+  const r = await fetch(`https://graph.microsoft.com/v1.0/sites/${cfg.excelS}/drive/items/${cfg.excelId}/workbook/worksheets('Hallazgos')/range(address='C6:U600')?$select=values`, { headers: { Authorization: 'Bearer ' + token } });
+  if (!r.ok) throw new Error('No se pudo leer el Excel.');
+  return hallazgosFilasExcel((await r.json()).values);
+}
 let _hzImp = null;
 async function hallazgosImportarPrevia() {
   const out = document.getElementById('cfg-hallazgos-import'); if (!out) return;
@@ -5865,13 +5880,86 @@ async function hallazgosImportarConfirmar(btn) {
   try {
     const session = JSON.parse(localStorage.getItem('daia_session') || 'null'), ahora = new Date().toISOString();
     // un solo envío: o entran todos o ninguno (así no quedan cargas a medias que se dupliquen al repetir)
-    const payload = _hzImp.nuevas.map(x => Object.assign({}, x.campos, { empresa: currentEmpresa, creado_por: currentUser.id, creado_por_nombre: HALLAZGOS_IMPORTADO, asignado_a: null, asignado_a_nombre: null, asignado_a_email: null, estado: 'insertado', ha_id: x.ha_id, ha_row: x.ha_row, insertado_at: ahora, completado_at: ahora, created_at: x.creado ? x.creado + 'T12:00:00Z' : ahora }));
+    const payload = _hzImp.nuevas.map(x => hallazgosPayloadNuevo(x, ahora));
     const r = await supaFetch('/rest/v1/hallazgos', { method: 'POST', headers: { Authorization: 'Bearer ' + session.token, Prefer: 'return=representation' }, body: JSON.stringify(payload) });
     const creados = await r.json().catch(() => null);
     if (!r.ok || !Array.isArray(creados)) throw new Error((creados && creados.message) || 'No se pudo cargar (revisá permisos en Supabase). No se cargó ninguno.');
     for (const c of creados) await logEvento('hallazgo', c.id, 'importado', `Cargado desde el Excel como ${c.ha_id}`);
     _hzVencCache = { t: 0, emp: '', rows: [] }; _hzImp = null;
     res.innerHTML = `<p style="color:var(--green);font-size:13px">✓ Se cargaron ${creados.length} hallazgos. Ya aparecen en "Abiertos de mi área" de cada sector y en "Todos los hallazgos".</p>`;
+  } catch (e) { if (btn) btn.disabled = false; res.innerHTML = `<p style="color:var(--red);font-size:13px">✕ ${esc(e.message)}</p>`; }
+}
+
+// ── Sincronizar con el Excel: trae a MAIA lo que se cambió o se agregó directo en el Excel ──
+// Se compara campo por campo; los hallazgos con cambios pendientes de revisión en MAIA no se tocan (su aprobación reescribe la fila del Excel)
+function hallazgosValNorm(f, v) {
+  if (f.type === 'multiselect') return String(v || '').split(',').map(hallazgosNorm).filter(Boolean).sort().join('|');
+  if (f.type === 'date') return v ? String(v).slice(0, 10) : '';
+  return String(v == null ? '' : v).replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').trim();
+}
+function hallazgosDiferencias(h, x) {
+  const out = [];
+  HALLAZGOS_FIELDS.forEach(f => {
+    if ((f.type === 'select' || f.type === 'date') && x.avisos.some(a => a.startsWith(f.label + ':'))) return;   // el Excel tiene algo que MAIA no entiende: no se pisa lo que MAIA tiene
+    if (hallazgosValNorm(f, h[f.key]) !== hallazgosValNorm(f, x.campos[f.key])) out.push({ key: f.key, label: f.label, antes: h[f.key], ahora: x.campos[f.key], tipo: f.type });
+  });
+  return out;
+}
+const hallazgosValTxt = (tipo, v) => v == null || v === '' ? '—' : tipo === 'date' ? String(v).slice(0, 10).split('-').reverse().join('/') : String(v).replace(/\s+/g, ' ').slice(0, 45) + (String(v).length > 45 ? '…' : '');
+let _hzSync = null;
+async function hallazgosSincPrevia() {
+  const out = document.getElementById('cfg-hallazgos-sync'); if (!out) return;
+  out.innerHTML = '<p class="hint">Comparando el Excel con MAIA…</p>'; _hzSync = null;
+  try {
+    const filas = await hallazgosExcelFilas(), session = JSON.parse(localStorage.getItem('daia_session') || 'null');
+    const rs = await supaFetch(`/rest/v1/hallazgos?select=*&empresa=eq.${currentEmpresa}&ha_id=not.is.null&limit=5000`, { headers: { Authorization: 'Bearer ' + session.token } });
+    const maia = await rs.json(); if (!rs.ok || !Array.isArray(maia)) throw new Error('No se pudo leer lo que hay en MAIA.');
+    const cuenta = {}; filas.forEach(x => { const k = x.ha_id.toUpperCase(); cuenta[k] = (cuenta[k] || 0) + 1; });
+    const repetidos = Object.keys(cuenta).filter(k => cuenta[k] > 1), porId = {}; filas.forEach(x => { if (cuenta[x.ha_id.toUpperCase()] === 1) porId[x.ha_id.toUpperCase()] = x; });
+    const maiaPorId = {}; maia.forEach(h => { maiaPorId[String(h.ha_id).trim().toUpperCase()] = h; });
+    const nuevos = [], cambios = [], saltados = [], sinExcel = []; let cerradosNuevos = 0;
+    Object.values(porId).forEach(x => { if (!maiaPorId[x.ha_id.toUpperCase()]) { if (HALLAZGOS_CERRADOS.includes(x.campos.estado_hallazgo)) cerradosNuevos++; else nuevos.push(x); } });
+    maia.forEach(h => {
+      const k = String(h.ha_id).trim().toUpperCase(), x = porId[k];
+      if (!x) { if (!repetidos.includes(k)) sinExcel.push(h.ha_id); return; }
+      const dif = hallazgosDiferencias(h, x); if (!dif.length) return;
+      (h.estado === 'insertado' ? cambios : saltados).push({ h, x, dif });
+    });
+    _hzSync = { nuevos, cambios };
+    const lista = (t, a) => a.length ? `<p class="hint" style="margin:6px 0">${t}: ${a.map(esc).join(', ')}</p>` : '';
+    const filaNueva = (x, i) => `<tr><td><input type="checkbox" id="hzs-n-${i}" checked></td><td><b>${esc(x.ha_id)}</b></td><td colspan="2">Nuevo en el Excel · ${esc(x.campos.estado_hallazgo || '—')} · ${esc((x.campos.descripcion || '').slice(0, 70))}</td></tr>`;
+    const filaCambio = (c, i) => `<tr><td style="vertical-align:top"><input type="checkbox" id="hzs-c-${i}" checked></td><td style="vertical-align:top"><b>${esc(c.h.ha_id)}</b></td><td colspan="2">${c.dif.map(d => `<div><span style="color:var(--text2)">${esc(d.label)}:</span> ${esc(hallazgosValTxt(d.tipo, d.antes))} → <b>${esc(hallazgosValTxt(d.tipo, d.ahora))}</b></div>`).join('')}</td></tr>`;
+    const hay = nuevos.length + cambios.length;
+    out.innerHTML = `<p style="font-size:13px"><b>${filas.length}</b> filas en el Excel · <b>${cambios.length}</b> hallazgos con cambios para traer · <b>${nuevos.length}</b> abiertos nuevos${cerradosNuevos ? ` (y ${cerradosNuevos} cerrados que MAIA no tiene, que no se traen)` : ''} · <b>${saltados.length}</b> con cambios pendientes en MAIA (se saltean).</p>
+      ${hay ? `<div style="overflow-x:auto"><table class="data-table" style="font-size:12px;width:100%"><tbody>${nuevos.map(filaNueva).join('')}${cambios.map(filaCambio).join('')}</tbody></table></div>
+      <button class="btn btn-primary btn-sm" style="margin-top:10px" onclick="hallazgosSincAplicar(this)">Traer a MAIA lo tildado</button><div id="cfg-hallazgos-sync-res"></div>` : '<p class="hint">MAIA y el Excel están al día.</p>'}
+      ${lista('Saltados porque tienen cambios sin revisar en MAIA (SGI los aprueba y esa aprobación reescribe la fila del Excel; revisá que no se pisen cambios hechos a mano)', saltados.map(c => c.h.ha_id))}
+      ${lista('Están en MAIA pero no se encontraron en el Excel (¿se borraron o se les cambió el ID?)', sinExcel)}
+      ${lista('IDs repetidos en el Excel (no se comparan, corregilos en el Excel)', repetidos)}`;
+  } catch (e) { out.innerHTML = `<p style="color:var(--red);font-size:13px">✕ ${esc(e.message)}</p>`; }
+}
+async function hallazgosSincAplicar(btn) {
+  const res = document.getElementById('cfg-hallazgos-sync-res'); if (!res || !_hzSync) return;
+  const nuevos = _hzSync.nuevos.filter((x, i) => (document.getElementById('hzs-n-' + i) || {}).checked), cambios = _hzSync.cambios.filter((c, i) => (document.getElementById('hzs-c-' + i) || {}).checked);
+  if (!nuevos.length && !cambios.length) { res.innerHTML = '<p class="hint">No hay nada tildado.</p>'; return; }
+  if (btn) btn.disabled = true; res.innerHTML = '<p class="hint">Actualizando…</p>';
+  const session = JSON.parse(localStorage.getItem('daia_session') || 'null'), H = { Authorization: 'Bearer ' + session.token, Prefer: 'return=representation' }, fallas = []; let creados = 0, actualizados = 0;
+  try {
+    if (nuevos.length) {
+      const ahora = new Date().toISOString(), r = await supaFetch('/rest/v1/hallazgos', { method: 'POST', headers: H, body: JSON.stringify(nuevos.map(x => hallazgosPayloadNuevo(x, ahora))) });
+      const c = await r.json().catch(() => null);
+      if (!r.ok || !Array.isArray(c)) fallas.push('no se pudieron cargar los nuevos' + (c && c.message ? ` (${c.message})` : ' (revisá permisos en Supabase)'));
+      else { creados = c.length; for (const h of c) await logEvento('hallazgo', h.id, 'importado', `Cargado desde el Excel como ${h.ha_id} (sincronización)`); }
+    }
+    for (const { h, x, dif } of cambios) {
+      const cuerpo = {}; dif.forEach(d => { cuerpo[d.key] = x.campos[d.key]; }); cuerpo.ha_row = x.ha_row;
+      const r = await supaFetch(`/rest/v1/hallazgos?id=eq.${h.id}`, { method: 'PATCH', headers: H, body: JSON.stringify(cuerpo) });
+      const rows = await r.json().catch(() => null);
+      if (!r.ok || !Array.isArray(rows) || !rows.length) { fallas.push(`${h.ha_id}: no se pudo actualizar`); continue; }
+      actualizados++; await logEvento('hallazgo', h.id, 'sincronizado', 'Actualizado desde el Excel: ' + dif.map(d => d.label).join(', '));
+    }
+    _hzVencCache = { t: 0, emp: '', rows: [] }; _hzSync = null;
+    res.innerHTML = `<p style="color:${fallas.length ? 'var(--red)' : 'var(--green)'};font-size:13px">${fallas.length ? '⚠' : '✓'} ${creados} cargados, ${actualizados} actualizados.${fallas.length ? ' Falló: ' + fallas.map(esc).join('; ') + '.' : ''}</p>`;
   } catch (e) { if (btn) btn.disabled = false; res.innerHTML = `<p style="color:var(--red);font-size:13px">✕ ${esc(e.message)}</p>`; }
 }
 
