@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.10";
+  const APP_VERSION = "v.0";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -4754,6 +4754,7 @@ function updateLoginBtn() {
   const btn = document.getElementById('msLoginBtn');
   if (!btn) return;
   if (msAccount) {
+    if (typeof msBannerOcultar === 'function') msBannerOcultar();
     btn.textContent = '✅ ' + (msAccount.name||msAccount.username).split(' ')[0];
     btn.style.color = 'var(--green)';
     btn.style.borderColor = 'var(--green)';
@@ -4764,6 +4765,46 @@ function updateLoginBtn() {
   }
 }
 
+// ── Conexión con Microsoft al entrar a MAIA ──
+// Entrar a MAIA y conectar con Microsoft (SharePoint, archivos, mails) son dos inicios de sesión distintos. Al entrar se intenta el segundo solo: primero con la cuenta ya guardada,
+// después con la sesión de Microsoft que el navegador tenga abierta (sin ventana). Si no se puede, sale un aviso con un botón: una ventana de inicio de sesión solo se abre sin bloqueo cuando la persona toca algo.
+let _msAutoBusy = false, _msPospuesto = false;
+function msBannerOcultar() { const b = document.getElementById('ms-banner'); if (b) b.remove(); }
+function msBannerMostrar(txt, boton) {
+  if (_msPospuesto || document.getElementById('app').style.display === 'none') return;
+  let b = document.getElementById('ms-banner');
+  if (!b) { b = document.createElement('div'); b.id = 'ms-banner'; b.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:9998;width:min(560px,92vw);background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:0 8px 28px rgba(0,0,0,.22);padding:12px 14px;display:flex;gap:12px;align-items:center;flex-wrap:wrap'; document.body.appendChild(b); }
+  b.innerHTML = `<div style="flex:1;min-width:220px;font-size:13px;line-height:1.4">${esc(txt)}</div><div style="display:flex;gap:8px"><button class="btn btn-primary btn-sm" id="ms-banner-btn" onclick="msBannerConectar()">${esc(boton)}</button><button class="btn btn-secondary btn-sm" onclick="_msPospuesto=true;msBannerOcultar()">Más tarde</button></div>`;
+}
+async function msAutoConectar() {
+  if (_msAutoBusy || !currentUser) return; _msAutoBusy = true;
+  try {
+    await initMsal();
+    if (msAccount) {
+      try { await msalInstance.acquireTokenSilent({ scopes: SCOPES, account: msAccount }); msBannerOcultar(); }
+      catch (e) { msBannerMostrar('Tu conexión con Microsoft venció. Reconectala para seguir usando SharePoint, archivos y mails desde MAIA.', 'Reconectar'); }
+      return;
+    }
+    try {
+      const r = await Promise.race([msalInstance.ssoSilent({ scopes: SCOPES, loginHint: currentUser.email }), new Promise((_, no) => setTimeout(() => no(new Error('tiempo agotado')), 8000))]);
+      if (r && r.account) { msAccount = r.account; updateLoginBtn(); return; }
+    } catch (e) { /* no hay sesión de Microsoft abierta en este navegador (o falta aprobar permisos): se pide con el botón */ }
+    msBannerMostrar('Conectá tu cuenta de Microsoft para usar SharePoint, archivos y mails desde MAIA. Se hace una sola vez en este navegador.', 'Conectar con Microsoft');
+  } catch (e) { /* sin MSAL (sin conexión): no se molesta */ }
+  finally { _msAutoBusy = false; }
+}
+async function msBannerConectar() {
+  const btn = document.getElementById('ms-banner-btn'); if (btn) btn.disabled = true;
+  try {
+    await initMsal();
+    if (msAccount) await msalInstance.acquireTokenPopup({ scopes: SCOPES, account: msAccount });
+    else { const resp = await msalInstance.loginPopup({ scopes: SCOPES, loginHint: (currentUser && currentUser.email) || undefined }); msAccount = resp.account; }
+    updateLoginBtn(); msBannerOcultar();
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    if (!/cancel|closed/i.test((e && (e.errorCode || e.message)) || '')) alert('No se pudo conectar con Microsoft: ' + ((e && e.message) || e));
+  }
+}
 async function toggleMsLogin() {
   await initMsal();
   if (msAccount) { msalInstance.logoutPopup(); msAccount=null; updateLoginBtn(); return; }
@@ -52487,7 +52528,7 @@ async function doLogout() {
   } catch(e) {}
   if (_notifPollInterval) { clearInterval(_notifPollInterval); _notifPollInterval = null; }
   localStorage.removeItem('daia_session');
-  currentUser = null; currentSector = null; msAccount = null;
+  currentUser = null; currentSector = null; msAccount = null; msBannerOcultar(); _msPospuesto = false;
   currentEmpresas = ['AA','AS']; currentEmpresa = 'AA';
   document.getElementById('app').style.display = 'none';
   document.getElementById('empresaSelectScreen').style.display = 'none';
@@ -52622,6 +52663,7 @@ async function continueLoginAfterEmpresa() {
   initApp();
   notifStartPolling();
   if (_hzLinkInicial) hallazgosLinkProcesar();
+  setTimeout(msAutoConectar, 1200);   // sin frenar la entrada
 }
 
 // ── Sidebar navigation ────────────────────────────────
