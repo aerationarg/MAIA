@@ -105,7 +105,7 @@ Cambiá `MAIL-DE-RRHH` por el mail de quien aprueba en RR.HH. (si son varias per
   | `Comentarios:` | contenido dinámico **Comentarios** |
   | `Envío número:` | *expresión* `outputs('Datos')?['ronda']` |
 
-- Vínculo del elemento: `https://aerationarg.github.io/MAIA/` · Descripción: `Abrir MAIA`
+- Vínculo del elemento (*expresión*): `concat('https://aerationarg.github.io/MAIA/?ooo=',triggerOutputs()?['body/ID'])` · Descripción: `Abrir la solicitud en MAIA`. El link abre MAIA directo en esa solicitud (en **Para aprobar** si a quien lo abre le toca resolverla).
 
 En la acción → **Configuración** → **Tiempo de espera** (Timeout): `P29D`. Una ejecución dura como máximo 30 días.
 
