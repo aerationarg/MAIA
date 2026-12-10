@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.1";
+  const APP_VERSION = "v.2";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -53432,7 +53432,7 @@ function oooPersonasHtml() {
   const cfg = _oooCfg, per = oooPeriodo(new Date(), cfg, _ooo.per), sel = _ooo.persona, p = sel ? oooPersonasLista(true).find(x => x.email === sel) : null;
   const lista = `<div class="card"><div class="card-label">Personas — período ${esc(per.etiqueta)}</div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-secondary btn-sm" onclick="_ooo.per--;oooRender()">← Anterior</button><button class="btn btn-secondary btn-sm" onclick="_ooo.per=0;oooRender()">Actual</button><button class="btn btn-secondary btn-sm" onclick="_ooo.per++;oooRender()">Siguiente →</button>
-    <input placeholder="Buscar persona o sector…" value="${esc(_ooo.filtroP)}" style="flex:1;min-width:160px" oninput="_ooo.filtroP=this.value;document.getElementById('ooo-pers-tabla').innerHTML=oooPersonasTabla()" /></div>
+    <input placeholder="Buscar persona o sector…" value="${esc(_ooo.filtroP)}" style="flex:1;min-width:160px" oninput="_ooo.filtroP=this.value;document.getElementById('ooo-pers-tabla').innerHTML=oooPersonasTabla()" /><button class="btn btn-primary btn-sm" onclick="oooExcelDescargar(this)" title="Empleados, antigüedad y días de vacaciones de todos, con los datos de este momento">Descargar Excel</button></div>
     <div id="ooo-pers-tabla">${oooPersonasTabla()}</div><p class="hint">Tocá una persona para ver el detalle por tipo de solicitud y cada solicitud. La fecha de ingreso, los días a mano y los ajustes se cargan en Cfg Fuera de oficina.</p></div>`;
   if (!p) return lista;
   const s = oooSaldo(p.email, _ooo.items || [], per, cfg), pc = (cfg.personas || {})[p.email] || {}, mias = (_ooo.items || []).filter(i => i.email === p.email).sort((a, b) => b.desde.localeCompare(a.desde));
@@ -53446,6 +53446,64 @@ function oooPersonasHtml() {
     ${oooResumenHtml(p.email, _ooo.items || [], cfg)}
     <p class="hint">Ingreso: ${pc.ingreso ? esc(oooFmt(pc.ingreso)) : 'sin cargar'} · ${esc(s.origen)}.</p>${oooBolsasHtml(s, p.email)}${porTipo}${ajustes ? `<div style="margin:6px 0"><b style="font-size:12px">Ajustes de días</b>${ajustes}</div>` : ''}
     <div class="card-label" style="margin:10px 0 0">Solicitudes</div>${reqs || '<p class="hint">Sin solicitudes.</p>'}</div>`;
+}
+// ── Excel de vacaciones para RR.HH.: Empleados, Antigüedad, Días correspondientes, Días tomados y Días que faltan ──
+// Una hoja por cada año cuyos días todavía no vencieron (el anterior y el actual). En cada una: correspondientes − tomados (aprobados) = faltan.
+function oooExcelHojas(personas, items, cfg, hoy) {
+  const Y = hoy.getFullYear(), rg = oooReglas(cfg), todas = personas.map(p => ({ p, b: oooBolsas(p.email, items, cfg, Y).b }));
+  return [Y - 1, Y].filter(anio => anio >= rg.ini - 1).map(anio => ({ anio, vence: `${anio + 1}-12-31`, filas: todas.map(({ p, b }) => {
+    const bk = b[anio]; if (!bk) return null;
+    const ing = oooD(((cfg.personas || {})[p.email] || {}).ingreso), a = ing ? (oooD(`${anio}-12-31`) - ing) / (365.25 * 864e5) : null;
+    if (a != null && a < 0) return null;   // ese año todavía no había ingresado
+    const antig = a == null ? null : Math.floor(a);
+    if (bk.base == null) return { nombre: p.nombre, antig, corr: null, tom: null, faltan: null, pend: 0, sinCargar: false };
+    const corr = bk.base + bk.aj, tom = bk.yaTom + bk.tomL + bk.tomB;
+    return { nombre: p.nombre, antig, corr, tom, faltan: corr - tom, pend: bk.pendL + bk.pendB, sinCargar: bk.sinCargar };
+  }).filter(Boolean) }));
+}
+async function oooExcelArmar(hojas, ahora) {
+  await casoCargarExcelJS();
+  const wb = new ExcelJS.Workbook(); wb.creator = 'MAIA'; wb.created = ahora;
+  const linea = { style: 'thin', color: { argb: 'FFD0D7DE' } }, borde = { top: linea, bottom: linea, left: linea, right: linea };
+  const fondo = argb => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } }), gris = { name: 'Arial', size: 9, color: { argb: 'FF666666' } };
+  hojas.forEach(h => {
+    const ws = wb.addWorksheet('Vacaciones ' + h.anio, { views: [{ state: 'frozen', ySplit: 4 }], pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+    ws.columns = [34, 19, 23, 16, 18].map(width => ({ width }));
+    const renglon = (n, texto, font) => { ws.mergeCells(n, 1, n, 5); const c = ws.getCell(n, 1); c.value = texto; c.font = font; c.alignment = { wrapText: false }; };
+    renglon(1, `Vacaciones ${h.anio} — se pueden usar hasta el ${oooFmt(h.vence)}`, { name: 'Arial', size: 14, bold: true });
+    renglon(2, `Actualizado el ${ahora.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' })} a las ${ahora.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false })} · en días hábiles`, gris);
+    ['Empleados', 'Antigüedad (años)', 'Días correspondientes', 'Días tomados', 'Días que faltan'].forEach((t, k) => {
+      const c = ws.getCell(4, k + 1); c.value = t; c.font = { name: 'Arial', size: 10, bold: true, color: { argb: 'FFFFFFFF' } }; c.fill = fondo('FF1F4E79'); c.border = borde; c.alignment = { horizontal: k ? 'center' : 'left', vertical: 'middle' };
+    });
+    h.filas.forEach((f, i) => {
+      const n = 5 + i, sin = f.corr == null;
+      const vals = [f.nombre, f.antig == null ? '—' : f.antig, sin ? 'Falta fecha de ingreso' : f.corr, sin ? '' : f.tom, sin ? '' : { formula: `C${n}-D${n}`, result: f.faltan }];
+      vals.forEach((v, k) => {
+        const c = ws.getCell(n, k + 1); c.value = v; c.border = borde; c.alignment = { horizontal: k ? 'center' : 'left' };
+        c.font = { name: 'Arial', size: 10, bold: k === 4, color: { argb: k === 4 && f.faltan < 0 ? 'FFC00000' : sin && k === 2 ? 'FF808080' : 'FF000000' } };
+        if (f.sinCargar && k >= 3) c.fill = fondo('FFFFF2CC');
+      });
+      if (f.pend) ws.getCell(n, 5).note = `Además tiene ${f.pend} día${f.pend === 1 ? '' : 's'} pedidos sin aprobar (no están descontados).`;
+    });
+    if (h.filas.length) ws.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4 + h.filas.length, column: 5 } };
+    const notas = [`Correspondientes: según la antigüedad al 31/12/${h.anio}, con los ajustes que haya cargado RR.HH.`, 'Tomados: solicitudes aprobadas, incluidas las que todavía no empezaron. Las que esperan aprobación no se descuentan.'];
+    if (h.filas.some(f => f.sinCargar)) notas.push(`En amarillo: falta cargar en Cfg Fuera de oficina cuántos días del ${h.anio} ya se habían tomado antes de MAIA. Puede que falten menos.`);
+    if (h.filas.some(f => f.corr == null)) notas.push('"Falta fecha de ingreso": se carga en Cfg Fuera de oficina y al volver a descargar ya aparece.');
+    notas.forEach((t, k) => renglon(6 + h.filas.length + k, t, gris));
+  });
+  return wb.xlsx.writeBuffer();
+}
+async function oooExcelDescargar(btn) {
+  if (!_oooCfg || !oooEsRRHH(_oooCfg)) return;
+  const antes = btn ? btn.textContent : ''; if (btn) { btn.disabled = true; btn.textContent = 'Armando el Excel…'; }
+  try {
+    const cfg = await oooCfgCargar(true);   // siempre con lo último que esté guardado y en SharePoint
+    if (_oooCfgErrLectura) throw new Error('No pude leer la configuración (' + _oooCfgErrLectura + ').');
+    _ooo.items = await oooLeerItems();
+    const ahora = new Date(), buf = await oooExcelArmar(oooExcelHojas(oooPersonasLista(true), _ooo.items, cfg, ahora), ahora);
+    casoDescargaYa(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `Vacaciones al ${oooIso(ahora)}.xlsx`);
+  } catch (e) { alert('No pude armar el Excel: ' + e.message); }
+  if (btn) { btn.disabled = false; btn.textContent = antes; }
 }
 // A qué período corresponden los días de una solicitud (solo las que descuentan del saldo)
 function oooPeriodoTxt(i) {
