@@ -17,6 +17,22 @@ Lo que pasa por el flujo: pedir, corregir y reenviar, aprobar o rechazar desde M
 | `cancelarAutorizada` | está autorizada (o es del formulario viejo) y sos de RR.HH./Admin, o es tuya y todavía no empezó |
 | `cambiarTipo` | sos de RR.HH./Admin y no está pendiente |
 
+## Atajo: importar el flujo ya armado
+
+En vez de seguir los pasos 1 a 4 a mano, se puede importar el paquete `MAIA_FueraDeOficina_Escritura.zip` (no está en el repositorio: se pide a quien mantiene MAIA, o se rearma con `_harness/build_flujo_ooo.py`):
+
+1. Power Automate → **Mis flujos** → **Importar** → **Importar paquete (heredado)** → subí el zip.
+2. En **Configuración de importación**, elegí tu conexión de **SharePoint** (la cuenta dueña del flujo, ver paso 0) → **Importar**.
+3. Abrí el flujo y revisá:
+   - En la variable **rrhh** (arriba de todo), reemplazá los mails de ejemplo por los de RR.HH. y Admin, en minúsculas y separados por `;`.
+   - En el desencadenador → **Configuración**: activá **Salidas seguras** / **Entradas seguras** (el paquete ya protege lo que sigue, no el desencadenador).
+   - Que el **Comprobador de flujo** no marque errores. Si alguna acción de SharePoint pide volver a elegir la conexión, elegila.
+4. Guardá, copiá la **Dirección URL HTTP POST** y seguí desde el paso 5.
+
+El paquete hace todo con **Enviar una solicitud HTTP a SharePoint** (por nombre de lista y sitio), así que no depende de IDs de lista. Una diferencia con los pasos manuales: **Empleado (N)** se completa con un intento aparte (`Persona`); si falla, la solicitud queda cargada igual.
+
+Lo que sigue (pasos 0 a 4) describe lo mismo armado a mano: sirve para entender qué hace cada parte, o si la importación falla.
+
 ## 0. Antes de empezar
 
 1. **Cuenta dueña del flujo:** tiene que poder **editar** la lista Calendario, y conviene que sea una cuenta que no se dé de baja ni cambie de rol (si el dueño se va, MAIA deja de poder escribir).
