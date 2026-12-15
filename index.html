@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.6";
+  const APP_VERSION = "v.7";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -53182,7 +53182,7 @@ const OOO_CFG_DEF = {
   periodoInicio: '01-01', regimen: 'habiles', disponibleDesde: '10-01', libres: 5, bloque: 5, inicioAnio: 2026, reglaV2: false,   // año calendario; los días de un año se usan desde el 1/10 de ese año hasta el 31/12 del siguiente; de cada período, 'libres' días se parten como se quiera y el resto va en bloques (5 días hábiles seguidos de un mismo pedido, que no se pueden partir); inicioAnio = primer año que cuenta MAIA con estas reglas (del año anterior se calculan los días que correspondían por ingreso y se descuentan los ya tomados antes de MAIA: personas[email].tomadosAntes)
   escalaCorridos: [[0, 14], [5, 21], [10, 28], [20, 35]], escalaHabiles: [[0, 10], [5, 15], [10, 20], [20, 25]],   // [años de antigüedad desde, días]
   bloqueos: [],   // fechas en las que RR.HH. no permite tomar vacaciones: { id, desde, hasta, motivo, por, fecha }
-  feriados: [], escalamientoEmail: '', rrhhEmails: [], notificar: false, aprobPorMail: false, acumulables: false, acumDesde: '', listaVieja: 'Calendario', usarVieja: true,   // la lista anterior se lee (solo lectura) para el calendario, la vista de RR.HH. y los saldos
+  feriados: [], escalamientoEmail: '', rrhhEmails: [], notificar: false, aprobPorMail: false, flujoUrl: '', acumulables: false, acumDesde: '', listaVieja: 'Calendario', usarVieja: true,   // la lista anterior se lee (solo lectura) para el calendario, la vista de RR.HH. y los saldos
   tipos: [
     { id: 'vacaciones', nombre: 'Vacaciones', descuenta: true, cuenta: 'regimen', bordes: true },
     { id: 'sin_goce', nombre: 'Licencia sin goce de sueldo', descuenta: false, cuenta: 'corridos' },
@@ -53569,7 +53569,32 @@ async function oooAvisar(perfiles, titulo, cuerpo, soloCampanita) {
 // ── Acciones sobre solicitudes ──
 const oooAhora = () => new Date().toISOString();
 const oooHist = (it, accion, comentario, estado) => it.historial.concat([{ f: oooAhora(), por: (currentUser && currentUser.nombre) || oooMiEmail(), accion, c: comentario || '', e: estado, r: it.ronda }]);
-async function oooPatch(id, fields) { const sp = await oooLista(); await oooGraph(`/sites/${sp.siteId}/lists/${sp.listId}/items/${id}/fields`, { method: 'PATCH', body: fields }); }
+// Escritura en la lista. Si la configuración tiene la dirección del flujo de Power Automate, TODO lo que MAIA escribe pasa por el flujo (corre con la cuenta de su dueño y
+// comprueba quién pide con la cuenta de Microsoft de la persona): así a nadie le hace falta permiso de edición en SharePoint. Sin dirección, se escribe directo como antes.
+const oooViaFlujo = () => !!(_oooCfg && String(_oooCfg.flujoUrl || '').trim());
+// Token que solo sirve para saber quién es la persona (User.Read): al flujo no se le manda el token con permisos de SharePoint ni de mail
+async function oooTokenIdentidad() {
+  await initMsal(); if (!msAccount) throw new Error('Necesitás iniciar sesión con Microsoft primero.');
+  const r = await msalInstance.acquireTokenSilent({ scopes: ['User.Read'], account: msAccount }).catch(() => msalInstance.acquireTokenPopup({ scopes: ['User.Read'], account: msAccount }));
+  return r.accessToken;
+}
+// Pide una acción al flujo: ping, crear, corregir, cancelar, resolver, cancelarAutorizada, cambiarTipo. Va como text/plain para que el navegador no haga la consulta previa (CORS) que Power Automate no contesta
+async function oooFlujo(accion, id, campos) {
+  const cfg = await oooCfgCargar(), url = String(cfg.flujoUrl || '').trim();
+  if (!/^https:\/\//i.test(url)) throw new Error('La dirección del flujo de Power Automate no es válida (Cfg Fuera de oficina → Escritura por Power Automate).');
+  const token = await oooTokenIdentidad();
+  let res; try { res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({ v: 1, token, accion, id: id == null ? null : String(id), campos: campos || {} }) }); }
+  catch (e) { throw new Error('No recibí respuesta del flujo de Power Automate (sin conexión, dirección mal pegada, o al flujo le falta devolver el permiso para el navegador). Si estabas enviando una solicitud nueva, mirá en "Mis días" si quedó cargada antes de volver a enviarla.'); }
+  const j = await res.json().catch(() => null);
+  if (!j || typeof j !== 'object') throw new Error(`El flujo respondió algo que MAIA no entiende (HTTP ${res.status}).`);
+  if (!j.ok) throw new Error((typeof j.error === 'string' ? j.error : j.error && j.error.message) || 'El flujo no pudo hacer lo pedido.');
+  return j;
+}
+async function oooPatch(id, fields, accion) {
+  await oooCfgCargar();
+  if (oooViaFlujo()) { await oooFlujo(accion, String(id).replace(/^v/, ''), fields); return; }
+  const sp = await oooLista(); await oooGraph(`/sites/${sp.siteId}/lists/${sp.listId}/items/${id}/fields`, { method: 'PATCH', body: fields });
+}
 // Crea la solicitud, o (con editId) edita la rechazada y la vuelve a abrir desde el coordinador
 async function oooEnviar(f, editId) {
   if (!oooPuedeCargar()) throw new Error('Por ahora las solicitudes no se cargan desde MAIA.');
@@ -53587,14 +53612,14 @@ async function oooEnviar(f, editId) {
   const base = s => ({ Title: email, [OOO_F.ini]: f.desde + 'T12:00:00Z', [OOO_F.fin]: f.hasta + 'T12:00:00Z', [OOO_F.tipo]: tipo.nombre, [OOO_F.aprob]: aprob.map(p => p.email).join(','), [OOO_F.coment]: oooComentarioTxt(s), [OOO_F.estado]: 'pendiente_coord', [OOO_F.datos]: oooDatos(s) });
   if (!editId) {
     const s = Object.assign(sol, { ronda: 1, historial: oooHist({ historial: [], ronda: 1 }, 'Envió la solicitud', '', 'pendiente_coord') });
-    const creado = await oooGraph(`/sites/${sp.siteId}/lists/${sp.listId}/items`, { method: 'POST', body: { fields: base(s) } });
-    if (creado && creado.id) await oooCompletarPersona(sp, creado.id, email);
+    if (oooViaFlujo()) await oooFlujo('crear', null, base(s));   // el flujo la crea y completa "Empleado (N)"
+    else { const creado = await oooGraph(`/sites/${sp.siteId}/lists/${sp.listId}/items`, { method: 'POST', body: { fields: base(s) } }); if (creado && creado.id) await oooCompletarPersona(sp, creado.id, email); }
   } else {
     const cur = await oooLeerItem(editId); if (cur.estado !== 'rechazada' || cur.email !== email) throw new Error('Esa solicitud ya no se puede editar (cambió de estado).');
     cur.ronda += 1;
     const s = Object.assign(sol, { ronda: cur.ronda, historial: oooHist(cur, 'Corrigió y reenvió la solicitud', '', 'pendiente_coord') });
     // las respuestas de la ronda anterior quedan en el historial y se vacían en la lista (las columnas de fecha y de opciones se vacían con null)
-    await oooPatch(editId, Object.assign(base(s), { [OOO_F.rtaJefe]: null, [OOO_F.fechaJefe]: null, [OOO_F.comJefe]: '', [OOO_F.rtaRRHH]: null, [OOO_F.fechaRRHH]: null, [OOO_F.comRRHH]: '' }));
+    await oooPatch(editId, Object.assign(base(s), { [OOO_F.rtaJefe]: null, [OOO_F.fechaJefe]: null, [OOO_F.comJefe]: '', [OOO_F.rtaRRHH]: null, [OOO_F.fechaRRHH]: null, [OOO_F.comRRHH]: '' }), 'corregir');
   }
   await oooAvisar(aprob, 'Solicitud para aprobar', `${currentUser.nombre || email}: ${tipo.nombre}, ${oooFmt(f.desde)} al ${oooFmt(f.hasta)} (${calc.dias} días).`, cfg.aprobPorMail);
 }
@@ -53605,7 +53630,7 @@ async function oooResolver(id, ok, comentario) {
   const coord = cur.estado === 'pendiente_coord', nuevo = ok ? (coord ? 'pendiente_rrhh' : 'aprobada') : 'rechazada', ahora = oooAhora(), r = ok ? 'Aprobado' : 'Rechazado';
   const rtas = coord ? { [OOO_F.rtaJefe]: r, [OOO_F.fechaJefe]: ahora, [OOO_F.comJefe]: comentario || '' } : { [OOO_F.rtaRRHH]: r, [OOO_F.fechaRRHH]: ahora, [OOO_F.comRRHH]: comentario || '' };
   cur.historial = oooHist(cur, `${ok ? 'Aprobó' : 'Rechazó'} (${coord ? 'coordinador' : 'RR.HH.'})`, comentario, nuevo);
-  await oooPatch(id, Object.assign(rtas, { [OOO_F.estado]: nuevo, [OOO_F.datos]: oooDatos(cur) }));
+  await oooPatch(id, Object.assign(rtas, { [OOO_F.estado]: nuevo, [OOO_F.datos]: oooDatos(cur) }), 'resolver');
   const tipo = (cfg.tipos.find(t => t.id === cur.tipo) || {}).nombre || cur.tipo, yo = perf.find(p => p.email === cur.email);
   if (ok && coord) await oooAvisar(oooRRHHCoordPerfiles(perf, cfg), 'Solicitud para aprobar (RR.HH.)', `${cur.nombre}: ${tipo}, ${oooFmt(cur.desde)} al ${oooFmt(cur.hasta)}. Ya la aprobó su coordinador.`, cfg.aprobPorMail);
   if (yo) await oooAvisar([yo], ok ? (coord ? 'Tu solicitud pasó a RR.HH.' : 'Solicitud aprobada') : 'Solicitud rechazada', `${tipo}, ${oooFmt(cur.desde)} al ${oooFmt(cur.hasta)}${!ok ? '. Motivo: ' + comentario : ''}${!ok ? '. Podés corregirla y reenviarla.' : ''}`);
@@ -53613,7 +53638,7 @@ async function oooResolver(id, ok, comentario) {
 async function oooCancelar(id) {
   const cur = await oooLeerItem(id); if (cur.email !== oooMiEmail() || !['pendiente_coord', 'pendiente_rrhh', 'rechazada'].includes(cur.estado)) throw new Error('Esa solicitud ya no se puede cancelar.');
   cur.historial = oooHist(cur, 'Canceló la solicitud', '', 'cancelada');
-  await oooPatch(id, { [OOO_F.estado]: 'cancelada', [OOO_F.datos]: oooDatos(cur) });
+  await oooPatch(id, { [OOO_F.estado]: 'cancelada', [OOO_F.datos]: oooDatos(cur) }, 'cancelar');
 }
 
 // Una solicitud ya autorizada la puede cancelar la persona antes de que empiece (por si al final no se va), o RR.HH. en cualquier momento. Siempre con motivo
@@ -53628,7 +53653,7 @@ async function oooCancelarAutorizada(id, motivo) {
   const propia = cur.email === oooMiEmail(), tipo = (cfg.tipos.find(t => t.id === cur.tipo) || {}).nombre || cur.tipo;
   cur.historial = oooHist(cur, propia ? 'Canceló la solicitud ya autorizada' : 'Canceló la solicitud ya autorizada (por RR.HH.)', m, 'cancelada');
   // las del formulario anterior pasan a tener Estado: las respuestas originales quedan en sus columnas
-  await oooPatch(fila, Object.assign({ [OOO_F.estado]: 'cancelada', [OOO_F.datos]: oooDatos(cur) }, cur.vieja ? { [OOO_F.tipo]: tipo } : {}));
+  await oooPatch(fila, Object.assign({ [OOO_F.estado]: 'cancelada', [OOO_F.datos]: oooDatos(cur) }, cur.vieja ? { [OOO_F.tipo]: tipo } : {}), 'cancelarAutorizada');
   const coords = cur.aprobCoord.length ? perf.filter(p => cur.aprobCoord.includes(p.email)) : oooAprobadoresCoord(perf, cfg, cur.sector, cur.email);
   const avisar = (propia ? coords.concat(oooRRHHCoordPerfiles(perf, cfg)) : perf.filter(p => p.email === cur.email).concat(coords)).filter((p, k, l) => p.email !== oooMiEmail() && l.findIndex(q => q.email === p.email) === k);
   await oooAvisar(avisar, 'Solicitud cancelada', `${cur.nombre}: ${tipo}, ${oooFmt(cur.desde)} al ${oooFmt(cur.hasta)}. Estaba autorizada. Motivo de la cancelación: ${m} — La canceló ${propia ? 'la misma persona.' : 'RR.HH.'}`);
@@ -53650,12 +53675,12 @@ async function oooCambiarTipo(id, tipoId) {
   if (!cur) throw new Error('No encontré esa solicitud en la lista. Actualizá con ↻.');
   if (!oooPuedeCambiarTipo(cur, cfg)) throw new Error(cur.datosRotos ? 'No puedo leer la columna DatosMAIA de esa solicitud: no la modifico para no perder el historial.' : 'No se puede cambiar el tipo: si está esperando aprobación, que la rechacen y la persona la corrija.');
   if (cur.tipo === tipoId) return;
-  if (cur.vieja) { await oooPatch(fila, { [OOO_F.tipo]: tipo.nombre }); return; }
+  if (cur.vieja) { await oooPatch(fila, { [OOO_F.tipo]: tipo.nombre }, 'cambiarTipo'); return; }
   const antes = (cfg.tipos.find(t => t.id === cur.tipo) || {}).nombre || cur.tipo;
   cur.historial = oooHist(cur, `Cambió el tipo de "${antes}" a "${tipo.nombre}"`, '', cur.estado);
   cur.tipo = tipo.id; cur.regimen = tipo.cuenta === 'regimen' ? cfg.regimen : tipo.cuenta;
   cur.dias = oooDiasEnPeriodo(cur.desde, cur.hasta, cur.regimen, { ini: cur.desde, fin: cur.hasta }, cfg);   // los días se cuentan como los cuenta el tipo nuevo
-  await oooPatch(fila, { [OOO_F.tipo]: tipo.nombre, [OOO_F.datos]: oooDatos(cur) });
+  await oooPatch(fila, { [OOO_F.tipo]: tipo.nombre, [OOO_F.datos]: oooDatos(cur) }, 'cambiarTipo');
 }
 async function oooCambiarTipoUI(id, tipoId) {
   const i = (_ooo.items || []).find(x => x.id === id), tipo = _oooCfg.tipos.find(t => t.id === tipoId); if (!i || !tipo) return;
@@ -54039,6 +54064,11 @@ function oooColumnasInforme(nombreLista, cols) {
   });
   return `Lista "${nombreLista}"\n\nColumnas nuevas:\n${control.join('\n')}\n\nTodas las columnas:\n${lineas.join('\n')}`;
 }
+async function oooCfgFlujoProbar() {
+  const out = document.getElementById('cfg-ooo-flujo-msg'); if (!out) return; out.style.color = ''; out.textContent = 'Probando…';
+  try { const j = await oooFlujo('ping', null, {}); out.style.color = 'var(--green)'; out.textContent = `✓ Funciona. El flujo te reconoce como ${j.quien || '(sin dato)'}.`; }
+  catch (e) { out.style.color = 'var(--red)'; out.textContent = '✕ ' + e.message; }
+}
 async function oooCfgColumnas() {
   const out = document.getElementById('cfg-ooo-cols'); if (!out) return; out.innerHTML = '<p class="hint">Leyendo SharePoint…</p>';
   try {
@@ -54071,6 +54101,10 @@ function oooCfgRender() {
     <label>Lista de vacaciones</label><input value="${esc(cfg.listaVieja || '')}" placeholder="Calendario" style="width:100%;margin-bottom:8px" onchange="oooCfgSet('listaVieja',this.value.trim());_oooSp=null" />
     <p class="hint" style="margin-top:0">MAIA lee y guarda las solicitudes en esta lista. Lo que cargó el formulario anterior es de solo lectura. MAIA no crea ni cambia columnas.</p>
     <button class="btn btn-secondary btn-sm" onclick="oooCfgColumnas()">Revisar columnas de la lista (solo lee)</button><div id="cfg-ooo-cols"></div></div>
+  <div class="card"><div class="card-label">Escritura por Power Automate</div>
+    <label>Dirección del flujo "MAIA - Fuera de oficina (escritura)"</label><input type="password" autocomplete="off" value="${esc(cfg.flujoUrl || '')}" placeholder="https://prod-…logic.azure.com/…" style="width:100%;margin-bottom:8px" onchange="oooCfgSet('flujoUrl',this.value.trim())" />
+    <button class="btn btn-secondary btn-sm" onclick="oooCfgFlujoProbar()">Probar conexión</button> <span id="cfg-ooo-flujo-msg" class="hint"></span>
+    <p class="hint">Con la dirección cargada, todo lo que MAIA escribe en la lista (pedir, corregir, aprobar, cancelar, cambiar el tipo) lo hace el flujo con su propia cuenta, y a nadie le hace falta permiso de edición en SharePoint (alcanza con leer). El flujo comprueba quién sos con tu cuenta de Microsoft. Vacía: MAIA escribe directo con la cuenta de cada persona. Guía: docs/OOO - flujo de escritura.md.</p></div>
   <div class="card"><div class="card-label">Régimen y período</div>
     <label>Se cuentan</label><select style="width:100%;margin-bottom:8px" onchange="oooCfgSet('regimen',this.value);oooCfgRender()"><option value="corridos" ${cfg.regimen === 'corridos' ? 'selected' : ''}>Días corridos (14 / 21 / 28 / 35)</option><option value="habiles" ${cfg.regimen === 'habiles' ? 'selected' : ''}>Días hábiles (10 / 15 / 20 / 25)</option></select>
     <label>Escala en días corridos — "años de antigüedad:días"</label><input value="${esc(oooEscalaTxt(cfg.escalaCorridos))}" style="width:100%;margin-bottom:8px" onchange="oooCfgSet('escalaCorridos',oooEscalaLeer(this.value))" />

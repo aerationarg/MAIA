@@ -199,7 +199,9 @@ Así, a quien aprueba MAIA le avisa solo por la campanita (el mail lo manda el f
 
 ## Permisos de la lista (antes de habilitar "Nueva solicitud" a todos)
 
-MAIA lee y escribe con la cuenta de **cada persona**. El sitio es un grupo privado: quien no tenga acceso a la lista no puede ver sus días ni pedir. Que el flujo funcione no resuelve esto, porque el flujo usa la cuenta de su dueño.
+MAIA **lee** la lista con la cuenta de cada persona (el sitio es un grupo privado: quien no tenga acceso no puede ver sus días). Para **escribir**, lo recomendado es el flujo de escritura (`OOO - flujo de escritura.md`): MAIA le pide cada cambio al flujo y el flujo escribe con la cuenta de su dueño, así que a las personas les alcanza con **lectura** y nadie puede editar solicitudes ajenas desde SharePoint.
+
+Si no se usa ese flujo, MAIA escribe directo con la cuenta de cada persona y hace falta dar edición:
 
 | Opción | Qué implica |
 |---|---|
