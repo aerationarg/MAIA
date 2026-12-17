@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.1";
+  const APP_VERSION = "v.2";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -13006,7 +13006,9 @@ function procesosPopAbrir(tipo, nombre) {
   if (!_procesosPop || _procesosPop.tipo !== tipo || _procesosPop.nombre !== (nombre || '') || _procesosPop.proyecto !== p.id) _procesosPop = { tipo, nombre: nombre || '', proyecto: p.id, borrador: '', error: '', ocupado: false, nMsgs: -1, nuevo: true };
   procesosPopDibujar();
 }
-function procesosPopCerrar() { _procesosPop = null; const el = document.getElementById('ps2-pop'); if (el) el.remove(); }
+function procesosPopCerrar() {
+  if (_procesosPop && _procesosPop.tipo === 'sug') { const f = procesosStep2State.sugAlCerrar; procesosStep2State.sugAlCerrar = null; if (f) setTimeout(f, 0); }
+  _procesosPop = null; const el = document.getElementById('ps2-pop'); if (el) el.remove(); }
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && _procesosPop && !_procesosPop.bloqueado && document.getElementById('ps2-pop')) procesosPopCerrar(); });
 
 // La IA a veces nombra celdas ("C45"): se muestran con el símbolo (o el nombre) del parámetro
@@ -13024,7 +13026,7 @@ function procesosPopDibujar() {
   const p = procesosCurrentProyecto;
   if (!p || p.id !== s.proyecto || Number(p._viewingStep || p.paso_actual) !== 2) { procesosPopCerrar(); return; }
   let cont;
-  try { cont = s.tipo === 'unidad' ? procesosPopUnidad(p, s) : s.tipo === 'criterios' ? procesosPopCriterios(p, s) : s.tipo === 'como' ? procesosGuiaComo(p) : s.tipo === 'auto' ? procesosGuiaAutoCont() : procesosGuiaResumen(p, s); }
+  try { cont = s.tipo === 'unidad' ? procesosPopUnidad(p, s) : s.tipo === 'criterios' ? procesosPopCriterios(p, s) : s.tipo === 'como' ? procesosGuiaComo(p) : s.tipo === 'auto' ? procesosGuiaAutoCont() : s.tipo === 'sug' ? procesosGuiaSugerencias(p, s) : procesosGuiaResumen(p, s); }
   catch (e) { console.warn('No se pudo armar la ventana:', e); cont = null; }
   if (!cont) { procesosPopCerrar(); return; }
   let el = document.getElementById('ps2-pop');
@@ -13369,6 +13371,7 @@ async function procesosStep2DespuesDeAplicar(p) {
     await procesosServiciosDetectarTodos(true).catch(e => console.warn('Equipos compartidos:', e.message));   // se arman antes de calcular las unidades
   } finally { procesosDesbloquear(); }
   if (_procesosPCTren) await new Promise(res => { _procesosPCTren.alCerrar = res; });
+  await procesosGuiaPreguntarEquipos(p).catch(e => console.warn('Pregunta de equipos:', e.message));
   if (procesosCurrentProyecto === p && Number(p._viewingStep || p.paso_actual) === 2 && procesosUnidadesTren(p).some(procesosGuiaPendiente)) procesosPopAbrir('como');
 }
 
@@ -14226,17 +14229,51 @@ function procesosServiciosSugerencias(p) {
   return Object.values(out).filter(x => x.unidades.length >= 2 && !ign.has(x.clave));
 }
 async function procesosSugerenciaAplicar(clave) {
-  const p = procesosCurrentProyecto, st = procesosStep2State, sug = procesosServiciosSugerencias(p).find(x => x.clave === clave); if (!sug) return;
+  await procesosSugerenciaAgrupar(clave);
+  procesosStep2State.serviciosAbierto = true; if (procesosCurrentProyecto) { renderProcesosStepContent(); if (_procesosPop) procesosPopDibujar(); }
+}
+async function procesosSugerenciaAgrupar(clave) {
+  const p = procesosCurrentProyecto, sug = procesosServiciosSugerencias(p).find(x => x.clave === clave); if (!sug) return;
   const lista = procesosServicios(p).slice(), nom = sug.nombre + ' (compartida)'; let g = lista.find(x => x.clase === sug.clase && procesosNormTxt(x.nombre) === procesosNormTxt(nom));
   if (!g) { g = procesosServicioNuevoObj(sug.clase, nom, lista); lista.push(g); await procesosServiciosGuardar(lista, p); }
   const mismo = e => e.situacion === 'propio' && e.origen === 'planilla' && !e.editado && e.clase === sug.clase && procesosNormTxt(e.nombre) === procesosNormTxt(sug.nombre);
   for (const n of sug.unidades) await procesosUnidadGuardar(n, h => { h.equipos = procesosEquiposDe(h).map(e => mismo(e) ? Object.assign({}, e, { situacion: 'compartido', servicioId: g.id }) : e); h.equiposConfirmados = false; });
-  st.serviciosAbierto = true; if (procesosCurrentProyecto) { renderProcesosStepContent(); if (_procesosPop) procesosPopDibujar(); }
 }
 async function procesosSugerenciaDescartar(clave) {
   const p = procesosCurrentProyecto; if (!p) return;
   await procesosSaveProyecto({ diseno_data: Object.assign({}, p.diseno_data, { serviciosIgnorados: [...new Set([...((p.diseno_data || {}).serviciosIgnorados || []), clave])] }) }, p);
   renderProcesosStepContent(); if (_procesosPop) procesosPopDibujar();
+}
+// Al aplicar el tren: se pregunta qué equipos agrupar antes de calcular las unidades
+function procesosGuiaSugerencias(p, s) {
+  const l = procesosServiciosSugerencias(p); if (!l.length) return null;
+  s.marcadas = s.marcadas || {};
+  const fila = x => `<label style="display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-top:10px;cursor:pointer"><input type="checkbox" style="width:auto;margin-top:3px" ${s.marcadas[x.clave] === false ? '' : 'checked'} onchange="procesosSugMarcar('${procesosSq(x.clave)}',this.checked)" /><span><b>${esc(x.nombre)}</b> está en ${x.unidades.map(esc).join(' y ')}<div class="hint" style="margin:2px 0 0">Agrupado: ${esc(x.motivo)}. Se calcula como un solo grupo (se suma lo que funciona a la vez y la reserva se cuenta una vez) y en el Paso 3 se lista una sola vez.</div></span></label>`;
+  const n = l.filter(x => s.marcadas[x.clave] !== false).length;
+  return { titulo: '¿Compartimos estos equipos?', subtitulo: 'MAIA vio el mismo equipo en más de una unidad.', sinChat: true,
+    izquierda: `<div style="max-width:640px;margin:10px auto"><p class="hint" style="margin:0">Tildá los que querés agrupar. Lo que no tildes queda como equipo propio de cada unidad, y lo podés agrupar después desde "Equipos compartidos".</p>${l.map(fila).join('')}</div>`,
+    pie: `<button class="btn btn-primary" style="width:auto" ${n ? '' : 'disabled'} onclick="procesosSugAgruparMarcadas()">✓ Agrupar ${n === 1 ? 'el marcado' : 'los ' + n + ' marcados'}</button><button class="btn btn-secondary" style="width:auto" onclick="procesosSugDejarSeparados()">Dejar todos separados</button><button class="btn btn-secondary" style="width:auto" onclick="procesosPopCerrar()">Decidir después</button>` };
+}
+function procesosSugMarcar(clave, v) { const s = _procesosPop; if (!s) return; s.marcadas = s.marcadas || {}; s.marcadas[clave] = !!v; procesosPopDibujar(); }
+async function procesosSugAgruparMarcadas() {
+  const p = procesosCurrentProyecto, s = _procesosPop; if (!s || s.trabajando) return;
+  const l = procesosServiciosSugerencias(p).filter(x => (s.marcadas || {})[x.clave] !== false);
+  s.trabajando = 'Agrupando los equipos…'; procesosPopDibujar();
+  try { for (const x of l) await procesosSugerenciaAgrupar(x.clave); } catch (e) { console.warn('Agrupar equipos:', e.message); }
+  procesosStep2State.serviciosAbierto = true; if (procesosCurrentProyecto === p) renderProcesosStepContent();
+  if (_procesosPop === s) { s.trabajando = ''; procesosPopCerrar(); }
+}
+async function procesosSugDejarSeparados() {
+  const p = procesosCurrentProyecto, s = _procesosPop; if (!p || !s) return;
+  const claves = procesosServiciosSugerencias(p).map(x => x.clave);
+  await procesosSaveProyecto({ diseno_data: Object.assign({}, p.diseno_data, { serviciosIgnorados: [...new Set([...((p.diseno_data || {}).serviciosIgnorados || []), ...claves])] }) }, p);
+  if (procesosCurrentProyecto === p) renderProcesosStepContent();
+  if (_procesosPop === s) procesosPopCerrar();
+}
+// Espera la respuesta (cerrar la ventana también es responder: queda para decidir después)
+async function procesosGuiaPreguntarEquipos(p) {
+  if (!procesosServiciosSugerencias(p).length || procesosCurrentProyecto !== p || Number(p._viewingStep || p.paso_actual) !== 2) return;
+  await new Promise(res => { procesosStep2State.sugAlCerrar = res; procesosPopAbrir('sug'); });
 }
 function procesosServiciosSugerenciasHtml(p) {
   let l = []; try { l = procesosServiciosSugerencias(p); } catch (e) { return ''; }
