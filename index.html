@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.0";
+  const APP_VERSION = "v.1";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -38471,7 +38471,9 @@ async function dfsLlamar(contenido, tool, maxTokens) {
   let { tu, cortado } = await intentar(maxTokens);
   if ((!tu || cortado) && maxTokens < 16000) ({ tu, cortado } = await intentar(maxTokens * 2));
   if (!tu) throw new Error(cortado ? 'La respuesta de la IA se cortó antes de terminar (la fuente puede ser muy densa) — probá de nuevo, o con menos archivos adjuntos a la vez.' : 'La IA no devolvió una respuesta con la forma esperada.');
-  return dfsListasDeTool(tu.input, tool);
+  const res = dfsListasDeTool(tu.input, tool);
+  if (cortado) Object.defineProperty(res, '__cortado', { value: true });   // quedó a medias: quien la use decide si alcanza
+  return res;
 }
 // A veces la IA devuelve un campo de tipo lista como texto JSON (o como un solo objeto): se lleva a lista para que el resto del código no falle
 function dfsLista(v) {
@@ -39022,6 +39024,19 @@ const MAN_TOOL_ESTRUCTURA = {
     }, required: ['nombre', 'ficha'] } }
   }, required: ['inicio', 'unidades'] }
 };
+// Los listados largos (equipos y sensores con TAG, parámetros del tablero, troubleshooting...) van en una segunda llamada y las etapas primero:
+// con un DFS grande la respuesta única se cortaba por tamaño antes de llegar a "unidades" y quedaba vacía (y sin error visible)
+const MAN_LISTADOS_KEYS = ['definiciones', 'puntos_control', 'troubleshooting', 'parametros_control', 'equipos', 'sensores'];
+const MAN_TOOL_LISTADOS = {
+  name: 'listados_manual',
+  description: 'Listados y tablas del manual de operación: términos propios, puntos de control, troubleshooting, parámetros del tablero y listados de equipos y sensores con TAG.',
+  input_schema: { type: 'object', properties: Object.fromEntries(MAN_LISTADOS_KEYS.map(k => [k, MAN_TOOL_ESTRUCTURA.input_schema.properties[k]])), required: [] }
+};
+(() => {
+  const pr = MAN_TOOL_ESTRUCTURA.input_schema.properties, orden = ['cliente', 'proyecto', 'ubicacion', 'unidades', 'inicio', 'incluir_normativa', 'normativa_texto', 'normativa', 'diseno_texto', 'diseno'], nuevo = {};
+  orden.forEach(k => { if (pr[k]) nuevo[k] = pr[k]; });
+  MAN_TOOL_ESTRUCTURA.input_schema.properties = nuevo;
+})();
 const MAN_TOOL_UNIDAD = {
   name: 'unidad_manual',
   description: 'Sección del manual para una etapa de proceso.',
@@ -39058,17 +39073,25 @@ async function manGenerar() {
     const terminosStd = MAN_DEF_ESTANDAR.map(x => x.t).join(', ');
     const p1 = `Vas a redactar el Manual de Operación de una planta de tratamiento de efluentes. Primero definí la estructura y las secciones generales (datos de diseño, normativa o parámetros a cumplir, inicio del sistema, puntos y parámetros de control con su troubleshooting de proceso, listados con TAG si existen) y las etapas de proceso en orden hidráulico con la ficha técnica de cada una (los datos duros que después se usan para redactarlas). Usá SOLO lo que figura en las fuentes; no inventes equipos, marcas, modelos, TAGs, valores ni nombres.\n\n${MAN_ESTILO}\n\nGLOSARIO ESTÁNDAR (ya está incluido en todos los manuales; en "definiciones" poné SOLO términos propios de esta planta que NO estén acá): ${terminosStd}.\n\n${fuentes}${refsTxt}\n\nSi hay documentos adjuntos están a continuación (pueden ser un manual de otro proyecto como ejemplo, manuales de equipos, memoria descriptiva o listado de equipos: usá su contenido según corresponda a ESTA planta).`;
     const est = await dfsLlamar([{ type: 'text', text: p1 }, ...bloques], MAN_TOOL_ESTRUCTURA, 12000);
-    const unidadesIn = (est.unidades || []).filter(u => u && u.nombre);
-    if (!unidadesIn.length) throw new Error('La IA no identificó etapas de proceso. Sumá más información (DFS, proyecto o descripción del tratamiento).');
+    const unidadesIn = dfsLista(est.unidades).filter(u => u && typeof u === 'object' && u.nombre);
+    if (!unidadesIn.length) throw new Error(est.__cortado ? 'La respuesta de la IA se cortó por tamaño antes de listar las etapas (la fuente es muy extensa). Probá de nuevo; si se repite, adjuntá menos documentos o dividí el pedido.' : 'La IA no identificó etapas de proceso. Sumá más información (DFS, proyecto o descripción del tratamiento).');
+    // listados largos en una segunda llamada; si falla, el manual sigue con las etapas y se avisa al final
+    let lis = {}, avisoListados = '';
+    try {
+      showMsg(st, 'loading', 'Armando listados y tablas (equipos, sensores, parámetros, troubleshooting)...');
+      const p1b = `Vas a completar los LISTADOS Y TABLAS del Manual de Operación de una planta de tratamiento de efluentes (ya se definieron las etapas; ahora solo faltan estos listados). Usá SOLO lo que figura en las fuentes; no inventes equipos, marcas, modelos, TAGs ni valores. Si una tabla no tiene datos en las fuentes, dejala vacía.\n\n${MAN_ESTILO}\n\nGLOSARIO ESTÁNDAR (ya está incluido en todos los manuales; en "definiciones" poné SOLO términos propios de esta planta que NO estén acá): ${terminosStd}.\n\nEtapas de la planta, en orden:\n${unidadesIn.map((u, i) => `${i + 1}. ${u.nombre}`).join('\n')}\n\n${fuentes}${refsTxt}\n\nSi hay documentos adjuntos están a continuación.`;
+      lis = await dfsLlamar([{ type: 'text', text: p1b }, ...bloques], MAN_TOOL_LISTADOS, 12000);
+      if (lis.__cortado) avisoListados = ' Los listados (equipos, sensores, parámetros) se cortaron por tamaño: pueden estar incompletos.';
+    } catch (e) { lis = {}; avisoListados = ' No pude armar los listados y tablas (' + e.message + '): quedaron vacíos, podés pedirlos con el chat o cargarlos a mano.'; }
     const nuevo = manDatosVacios();
     nuevo.portada = Object.assign(nuevo.portada, d.datos.portada, { cliente: est.cliente || d.datos.portada.cliente, proyecto: est.proyecto || d.datos.portada.proyecto || d.origen_nombre || d.nombre, ubicacion: est.ubicacion || d.datos.portada.ubicacion });
     ['normativa_texto', 'diseno_texto', 'inicio'].forEach(k => { nuevo[k] = est[k] || ''; });
-    nuevo.definiciones = est.definiciones || []; nuevo.normativa = est.normativa || []; nuevo.diseno = est.diseno || [];
+    nuevo.definiciones = lis.definiciones || []; nuevo.normativa = est.normativa || []; nuevo.diseno = est.diseno || [];
     nuevo.incluir_normativa = sinVuelcoProy ? false : est.incluir_normativa !== false; if (!nuevo.incluir_normativa) { nuevo.normativa = []; nuevo.normativa_texto = ''; }
-    nuevo.puntos_control = (est.puntos_control || []).filter(x => x && x.parametro).map(x => ({ parametro: x.parametro, punto: x.punto_muestreo || '', frecuencia: MAN_FREC.includes(x.frecuencia) ? x.frecuencia : 'Semanal' }));
-    nuevo.parametros_control = (est.parametros_control || []).filter(x => x && x.parametro).map(x => ({ parametro: x.parametro, unidad: x.unidad || '', rango: x.rango || '', setpoint: x.setpoint || '', critico: !!x.critico }));
-    nuevo.equipos = est.equipos || []; nuevo.sensores = est.sensores || [];
-    nuevo.troubleshooting = (est.troubleshooting || []).filter(x => x && x.problema).map(x => ({ etapa: x.etapa || '', problema: x.problema, causa: x.causa || '', accion: x.accion || '' }));
+    nuevo.puntos_control = (lis.puntos_control || []).filter(x => x && x.parametro).map(x => ({ parametro: x.parametro, punto: x.punto_muestreo || '', frecuencia: MAN_FREC.includes(x.frecuencia) ? x.frecuencia : 'Semanal' }));
+    nuevo.parametros_control = (lis.parametros_control || []).filter(x => x && x.parametro).map(x => ({ parametro: x.parametro, unidad: x.unidad || '', rango: x.rango || '', setpoint: x.setpoint || '', critico: !!x.critico }));
+    nuevo.equipos = lis.equipos || []; nuevo.sensores = lis.sensores || [];
+    nuevo.troubleshooting = (lis.troubleshooting || []).filter(x => x && x.problema).map(x => ({ etapa: x.etapa || '', problema: x.problema, causa: x.causa || '', accion: x.accion || '' }));
     // lo que no genera la IA y no hay que perder al volver a generar: imágenes, pantallas, anexos propios, aclaraciones del HMI (y el Alcance y los KPI de manuales viejos: ya no salen en el Word, pero se conservan)
     ['hmi_pantallas', 'diagrama', 'anexos', 'alcance', 'kpi', 'hmi_extra', 'incluir_hmi', 'emergencia', 'mantenimiento', 'alarmas_texto'].forEach(k => { if (d.datos[k] !== undefined) nuevo[k] = d.datos[k]; });
     const listado = unidadesIn.map((u, i) => `${i + 1}. ${u.nombre}`).join('\n');
@@ -39088,7 +39111,7 @@ async function manGenerar() {
     if (!d.nombre || d.nombre === 'Manual nuevo') d.nombre = 'Manual de operación ' + (nuevo.portada.proyecto || '').slice(0, 60);
     _manIa = { texto: '', archivos: [], ocupado: false, dfsId: _manIa.dfsId, refModo: _manIa.refModo };
     await manGuardar(); manRender();
-    showMsg(st, 'success', `✓ Manual armado con ${nuevo.unidades.length} etapas. Revisalo: lo que figura como "[completar]" o "A definir" no estaba en las fuentes. Falta adjuntar el logo del cliente, las imágenes de las pantallas del HMI y el diagrama de flujo.${refNombres.length ? ' Referencias usadas: ' + refNombres.join(', ') + '.' : ''}`);
+    showMsg(st, 'success', `✓ Manual armado con ${nuevo.unidades.length} etapas.${avisoListados} Revisalo: lo que figura como "[completar]" o "A definir" no estaba en las fuentes. Falta adjuntar el logo del cliente, las imágenes de las pantallas del HMI y el diagrama de flujo.${refNombres.length ? ' Referencias usadas: ' + refNombres.join(', ') + '.' : ''}`);
   } catch (e) { _manIa.ocupado = false; manRender(); showMsg(st, 'error', '✕ ' + e.message); }
 }
 
