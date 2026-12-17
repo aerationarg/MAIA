@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.3";
+  const APP_VERSION = "v.4";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -38613,8 +38613,27 @@ async function dfsBuscarIncongruencias() {
     showMsg(st, n ? 'success' : 'info', n ? `✓ Encontré ${n} incongruencias nuevas entre las fuentes: están en el cuadro "Incongruencias entre las fuentes".` : '✓ No encontré incongruencias nuevas entre las fuentes.');
   } catch (e) { _dfsIa.ocupado = false; dfsRender(); showMsg(st, 'error', '✕ ' + e.message); }
 }
-function dfsIncongAccion(id, accion) {
-  const dt = _dfsDoc.datos, h = dt.incongruencias.find(x => x.id === id); if (!h) return;
+// Los mismos hallazgos y equivalencias sirven al DFS y al manual: "mod" elige el documento abierto
+async function manBuscarIncongruencias() {
+  if (_manIa.ocupado || !_manDoc) return;
+  const st = 'man-status', d = _manDoc, texto = (_manIa.texto || '').trim();
+  const nF = _manIa.archivos.length + (d.origen_id ? 1 : 0) + (_manIa.dfsId ? 1 : 0) + (texto ? 1 : 0);
+  if (nF < 2) { showMsg(st, 'error', '✕ Para comparar hacen falta al menos dos fuentes: adjuntá dos o más documentos (o un documento más un DFS, un proyecto o un mensaje).'); return; }
+  try {
+    _manIa.ocupado = true; manRender(); showMsg(st, 'loading', 'Comparando las fuentes...');
+    const dfsTxt = await manContextoDfs(), ctx = await dfsContextoProyecto(d), bloques = await mantIaBloques(_manIa.archivos);
+    const nuevos = await dfsDetectarIncongruencias(bloques, dfsTxt + (ctx ? `DATOS DEL PROYECTO (MAIA):\n${ctx}\n` : '') + (texto ? `MENSAJE DEL USUARIO:\n${texto}\n` : ''), d.datos);
+    const n = dfsIncongMezclar(d.datos, nuevos);
+    _manIa.ocupado = false; await manGuardar(); manRender();
+    showMsg(st, n ? 'success' : 'info', n ? `✓ Encontré ${n} incongruencias nuevas entre las fuentes: están en el cuadro "Incongruencias entre las fuentes".` : '✓ No encontré incongruencias nuevas entre las fuentes.');
+  } catch (e) { _manIa.ocupado = false; manRender(); showMsg(st, 'error', '✕ ' + e.message); }
+}
+function incCtx(mod) {
+  return mod === 'man' ? { doc: () => _manDoc, hist: () => _manHist, guardar: () => manGuardar(), render: () => manRender(), status: 'man-status' }
+    : { doc: () => _dfsDoc, hist: () => _dfsHist, guardar: () => dfsGuardar(), render: () => dfsRender(), status: 'dfs-status' };
+}
+function dfsIncongAccion(id, accion, mod) {
+  const C = incCtx(mod), dt = C.doc().datos, h = dt.incongruencias.find(x => x.id === id); if (!h) return;
   const guardarPar = (usar, estado) => {
     const k = [dfsNorm(h.nombre_a), dfsNorm(h.nombre_b)].sort().join('|');
     dt.asociaciones = dt.asociaciones.filter(a => [dfsNorm(a.a), dfsNorm(a.b)].sort().join('|') !== k);
@@ -38623,41 +38642,49 @@ function dfsIncongAccion(id, accion) {
   if (accion === 'mismo_a' || accion === 'mismo_b') { guardarPar(accion === 'mismo_b' ? 'b' : 'a', 'confirmada'); h.estado = 'resuelta'; }
   else if (accion === 'distintos') { guardarPar('a', 'descartada'); h.estado = 'ignorada'; }
   else if (accion === 'resuelta' || accion === 'ignorada' || accion === 'abierta') h.estado = accion;
-  dfsGuardar(); dfsRender();
+  C.guardar(); C.render();
 }
-function dfsAsocQuitar(id) { const dt = _dfsDoc.datos; dt.asociaciones = dt.asociaciones.filter(a => a.id !== id); dfsGuardar(); dfsRender(); }
+function dfsAsocQuitar(id, mod) { const C = incCtx(mod), dt = C.doc().datos; dt.asociaciones = dt.asociaciones.filter(a => a.id !== id); C.guardar(); C.render(); }
 // Reemplaza en el documento el nombre que NO se eligió por el elegido (tolera espacios y guion dentro del TAG: "VS103", "VS 103")
-function dfsAsocAplicar(id) {
-  const dt = _dfsDoc.datos, a = dt.asociaciones.find(x => x.id === id); if (!a) return;
+function dfsAsocAplicar(id, mod) {
+  const C = incCtx(mod), dt = C.doc().datos, a = dt.asociaciones.find(x => x.id === id); if (!a) return;
   const otro = a.usar === 'b' ? a.a : a.b, elegido = a.usar === 'b' ? a.b : a.a, m = /^([A-Za-z]+)[\s\-_]*(\d.*)$/.exec(String(otro).trim());
   const esc2 = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = new RegExp(m ? `\\b${esc2(m[1])}[\\s\\-_]?${esc2(m[2])}(?![0-9])` : esc2(String(otro).trim()), 'gi');
   let n = 0; const cambia = t => String(t || '').replace(re, () => { n++; return elegido; });
   const snap = JSON.parse(JSON.stringify(dt));
-  dt.objetivo = cambia(dt.objetivo); dt.generales = cambia(dt.generales);
-  dt.etapas.forEach(e => { e.nombre = cambia(e.nombre); e.texto = cambia(e.texto); e.alarmas.forEach(x => { x.nombre = cambia(x.nombre); }); });
-  dt.parametros.forEach(p => { p.parametro = cambia(p.parametro); });
-  if (n) { _dfsHist.push(snap); dfsGuardar(); }
-  dfsRender(); showMsg('dfs-status', n ? 'success' : 'info', n ? `✓ Cambié ${n} veces "${otro}" por "${elegido}" en el documento (podés deshacerlo con el botón de deshacer del chat).` : `"${otro}" no aparece en el documento: no cambié nada.`);
+  if (mod === 'man') {
+    // el manual tiene muchas secciones: se recorre todo menos los ids, las imágenes y el propio registro de incongruencias
+    const SALTAR = new Set(['id', 'img', 'incongruencias', 'asociaciones']);
+    const recorrer = o => { if (typeof o === 'string') return cambia(o); if (Array.isArray(o)) return o.map(recorrer); if (o && typeof o === 'object') { Object.keys(o).forEach(k => { if (!SALTAR.has(k)) o[k] = recorrer(o[k]); }); } return o; };
+    recorrer(dt);
+  } else {
+    dt.objetivo = cambia(dt.objetivo); dt.generales = cambia(dt.generales);
+    dt.etapas.forEach(e => { e.nombre = cambia(e.nombre); e.texto = cambia(e.texto); e.alarmas.forEach(x => { x.nombre = cambia(x.nombre); }); });
+    dt.parametros.forEach(p => { p.parametro = cambia(p.parametro); });
+  }
+  if (n) { C.hist().push(snap); C.guardar(); }
+  C.render(); showMsg(C.status, n ? 'success' : 'info', n ? `✓ Cambié ${n} veces "${otro}" por "${elegido}" en el documento (podés deshacerlo con el botón de deshacer del chat).` : `"${otro}" no aparece en el documento: no cambié nada.`);
 }
 const DFS_INCONG_TIPOS = { solo_en_una_fuente: ['Solo en una fuente', '#fff3cd', '#8a6d00'], posible_equivalencia: ['Posible mismo elemento', '#e6eefc', '#1f4e78'], contradiccion: ['Contradicción', '#fde8e8', '#a12626'] };
-function dfsIncongHtml(dt) {
+function dfsIncongHtml(dt, mod) {
+  const M = mod === 'man' ? ",'man'" : '';
   const hs = dt.incongruencias || [], as = dt.asociaciones || [];
   if (!hs.length && !as.length) return '';
   const abiertas = hs.filter(h => h.estado === 'abierta').length;
   const fila = h => {
     const t = DFS_INCONG_TIPOS[h.tipo] || DFS_INCONG_TIPOS.contradiccion, cerrada = h.estado !== 'abierta';
-    const btns = cerrada ? `<button class="btn btn-secondary btn-sm" onclick="dfsIncongAccion('${h.id}','abierta')">Reabrir</button>`
+    const btns = cerrada ? `<button class="btn btn-secondary btn-sm" onclick="dfsIncongAccion('${h.id}','abierta'${M})">Reabrir</button>`
       : (h.tipo === 'posible_equivalencia' && h.nombre_a && h.nombre_b
-        ? `<button class="btn btn-primary btn-sm" onclick="dfsIncongAccion('${h.id}','mismo_a')" title="Son el mismo elemento: en el documento se usa este nombre">Son lo mismo · usar «${esc(h.nombre_a)}»</button><button class="btn btn-primary btn-sm" onclick="dfsIncongAccion('${h.id}','mismo_b')">Son lo mismo · usar «${esc(h.nombre_b)}»</button><button class="btn btn-secondary btn-sm" onclick="dfsIncongAccion('${h.id}','distintos')">No son lo mismo</button>`
-        : `<button class="btn btn-secondary btn-sm" onclick="dfsIncongAccion('${h.id}','resuelta')">Resuelta</button><button class="btn btn-secondary btn-sm" onclick="dfsIncongAccion('${h.id}','ignorada')">Ignorar</button>`);
+        ? `<button class="btn btn-primary btn-sm" onclick="dfsIncongAccion('${h.id}','mismo_a'${M})" title="Son el mismo elemento: en el documento se usa este nombre">Son lo mismo · usar «${esc(h.nombre_a)}»</button><button class="btn btn-primary btn-sm" onclick="dfsIncongAccion('${h.id}','mismo_b'${M})">Son lo mismo · usar «${esc(h.nombre_b)}»</button><button class="btn btn-secondary btn-sm" onclick="dfsIncongAccion('${h.id}','distintos'${M})">No son lo mismo</button>`
+        : `<button class="btn btn-secondary btn-sm" onclick="dfsIncongAccion('${h.id}','resuelta'${M})">Resuelta</button><button class="btn btn-secondary btn-sm" onclick="dfsIncongAccion('${h.id}','ignorada'${M})">Ignorar</button>`);
     return `<div style="padding:8px 0;border-top:1px solid var(--border);${cerrada ? 'opacity:.55' : ''}"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="badge" style="font-size:10px;background:${t[1]};color:${t[2]}">${t[0]}</span>${h.elemento ? `<b>${esc(h.elemento)}</b>` : ''}${cerrada ? `<span class="hint" style="margin:0">· ${esc(h.estado)}</span>` : ''}</div><div style="font-size:13px;margin-top:4px">${esc(h.detalle)}</div>${h.tipo === 'posible_equivalencia' && h.nombre_a ? `<div class="hint" style="margin:2px 0 0">${esc(h.nombre_a)}${h.fuente_a ? ' (' + esc(h.fuente_a) + ')' : ''} ⇄ ${esc(h.nombre_b)}${h.fuente_b ? ' (' + esc(h.fuente_b) + ')' : ''}</div>` : ''}${h.sugerencia ? `<div class="hint" style="margin:2px 0 0">Sugerencia: ${esc(h.sugerencia)}</div>` : ''}<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${btns}</div></div>`;
   };
   const conf = as.filter(a => a.estado === 'confirmada'), desc = as.filter(a => a.estado === 'descartada');
   return `<div class="card" style="border-color:#e0b252"><div class="card-label" style="color:#8a6d00">⚠ Incongruencias entre las fuentes${abiertas ? ` (${abiertas} sin resolver)` : ''}</div>
     <p class="hint" style="margin-bottom:6px">Lo que figura en una fuente (plano, listado del PLC, pantallas, DFS...) y no en otra, nombres distintos que parecen el mismo elemento y contradicciones. No van al Word. Lo que decidas queda guardado y se usa al volver a generar, en el chat y en el manual.</p>
     ${hs.map(fila).join('') || '<div class="hint">Sin incongruencias registradas.</div>'}
-    ${conf.length || desc.length ? `<div class="card-label" style="margin-top:10px">Equivalencias decididas</div>${conf.map(a => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;padding:2px 0"><span>«${esc(a.a)}» = «${esc(a.b)}» → se usa «${esc(a.usar === 'b' ? a.b : a.a)}»</span><button class="btn btn-secondary btn-sm" onclick="dfsAsocAplicar('${a.id}')" title="Reemplaza en el texto, las alarmas y los parámetros el nombre que no se eligió">Aplicar en el documento</button><button class="remove-btn" onclick="dfsAsocQuitar('${a.id}')" title="Quitar">&#x2715;</button></div>`).join('')}${desc.map(a => `<div style="display:flex;gap:8px;align-items:center;font-size:13px;padding:2px 0;opacity:.7"><span>«${esc(a.a)}» ≠ «${esc(a.b)}»</span><button class="remove-btn" onclick="dfsAsocQuitar('${a.id}')" title="Quitar">&#x2715;</button></div>`).join('')}` : ''}
+    ${conf.length || desc.length ? `<div class="card-label" style="margin-top:10px">Equivalencias decididas</div>${conf.map(a => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:13px;padding:2px 0"><span>«${esc(a.a)}» = «${esc(a.b)}» → se usa «${esc(a.usar === 'b' ? a.b : a.a)}»</span><button class="btn btn-secondary btn-sm" onclick="dfsAsocAplicar('${a.id}'${M})" title="Reemplaza en el texto, las alarmas y los parámetros el nombre que no se eligió">Aplicar en el documento</button><button class="remove-btn" onclick="dfsAsocQuitar('${a.id}'${M})" title="Quitar">&#x2715;</button></div>`).join('')}${desc.map(a => `<div style="display:flex;gap:8px;align-items:center;font-size:13px;padding:2px 0;opacity:.7"><span>«${esc(a.a)}» ≠ «${esc(a.b)}»</span><button class="remove-btn" onclick="dfsAsocQuitar('${a.id}'${M})" title="Quitar">&#x2715;</button></div>`).join('')}` : ''}
   </div>`;
 }
 
@@ -38999,12 +39026,12 @@ function manDatosVacios() {
     alcance: '', troubleshooting: [], def_grupos: { biologico: true, mbbr: false, fisicoquimico: false, normativa: true }, definiciones: [], normativa_texto: '', normativa: [], diseno_texto: '', diseno: [],
     unidades: [], inicio: '', emergencia: MAN_EMERGENCIA_DEF, mantenimiento: MAN_MANTENIMIENTO_DEF,
     puntos_control: [], parametros_control: [], incluir_hmi: true, incluir_normativa: true, hmi_extra: '', hmi_pantallas: MAN_HMI_PANTALLAS_BASE.map(p => Object.assign({ id: dfsId(), img: null }, p)),
-    diagrama: null, equipos: [], sensores: [], alarmas_texto: 'Las alarmas se dividen según su criticidad para el proceso y los equipos: Prioritaria, Media o Baja. Se detallan por unidad.', kpi: [], anexos: [] };
+    diagrama: null, incongruencias: [], asociaciones: [], equipos: [], sensores: [], alarmas_texto: 'Las alarmas se dividen según su criticidad para el proceso y los equipos: Prioritaria, Media o Baja. Se detallan por unidad.', kpi: [], anexos: [] };
 }
 function manNormalizar(d) {
   const v = manDatosVacios(); d = d && typeof d === 'object' ? d : {};
   const out = Object.assign(v, d); out.portada = Object.assign(manDatosVacios().portada, d.portada || {});
-  ['definiciones', 'normativa', 'diseno', 'unidades', 'equipos', 'sensores', 'anexos', 'puntos_control', 'parametros_control', 'hmi_pantallas', 'kpi', 'troubleshooting'].forEach(k => { if (!Array.isArray(out[k])) out[k] = []; });
+  ['definiciones', 'normativa', 'diseno', 'unidades', 'equipos', 'sensores', 'anexos', 'puntos_control', 'parametros_control', 'hmi_pantallas', 'kpi', 'troubleshooting', 'incongruencias', 'asociaciones'].forEach(k => { if (!Array.isArray(out[k])) out[k] = []; });
   out.def_grupos = Object.assign({ biologico: true, mbbr: false, fisicoquimico: false, normativa: true }, d.def_grupos || {});
   // manuales hechos con la estructura anterior: el objetivo pasa al alcance; el registro de modificaciones, al índice de revisiones de la portada
   if (d.objetivo && String(d.objetivo).trim() && !String(out.alcance || '').includes(String(d.objetivo).trim().slice(0, 40))) out.alcance = String(d.objetivo).trim() + (out.alcance ? '\n\n' + out.alcance : '');
@@ -39221,7 +39248,7 @@ async function manGenerar() {
     }
     const refsTxt = refIds.length ? `\n\n${refsReglas(_manIa.refModo)}\n\n${refsUnidadesIndice(refs, refIds)}\n\nPara cada etapa nueva, si alguna unidad de esas referencias equivale, indicá su id en "refs_unidades" (máx. 2 por etapa).\n\nEJEMPLOS DE REDACCIÓN de las secciones generales (inicio, emergencia, mantenimiento, alarmas, troubleshooting y anexos) en manuales de referencia:\n${refsMuestraManual(refs, refIds)}${REFS_AVISO_ESTRUCTURA}` : '';
     const terminosStd = MAN_DEF_ESTANDAR.map(x => x.t).join(', ');
-    const p1 = `Vas a redactar el Manual de Operación de una planta de tratamiento de efluentes. Primero definí la estructura y las secciones generales (datos de diseño, normativa o parámetros a cumplir, inicio del sistema, puntos y parámetros de control con su troubleshooting de proceso, listados con TAG si existen) y las etapas de proceso en orden hidráulico con la ficha técnica de cada una (los datos duros que después se usan para redactarlas). Usá SOLO lo que figura en las fuentes; no inventes equipos, marcas, modelos, TAGs, valores ni nombres.\n\n${MAN_ESTILO}\n\nGLOSARIO ESTÁNDAR (ya está incluido en todos los manuales; en "definiciones" poné SOLO términos propios de esta planta que NO estén acá): ${terminosStd}.\n\n${fuentes}${refsTxt}\n\nSi hay documentos adjuntos están a continuación (pueden ser un manual de otro proyecto como ejemplo, manuales de equipos, memoria descriptiva o listado de equipos: usá su contenido según corresponda a ESTA planta).`;
+    const p1 = `Vas a redactar el Manual de Operación de una planta de tratamiento de efluentes. Primero definí la estructura y las secciones generales (datos de diseño, normativa o parámetros a cumplir, inicio del sistema, puntos y parámetros de control con su troubleshooting de proceso, listados con TAG si existen) y las etapas de proceso en orden hidráulico con la ficha técnica de cada una (los datos duros que después se usan para redactarlas). Usá SOLO lo que figura en las fuentes; no inventes equipos, marcas, modelos, TAGs, valores ni nombres.\n\n${MAN_ESTILO}\n\nGLOSARIO ESTÁNDAR (ya está incluido en todos los manuales; en "definiciones" poné SOLO términos propios de esta planta que NO estén acá): ${terminosStd}.\n\n${fuentes}${dfsEquivalenciasTxt(d.datos)}${refsTxt}\n\nSi hay documentos adjuntos están a continuación (pueden ser un manual de otro proyecto como ejemplo, manuales de equipos, memoria descriptiva o listado de equipos: usá su contenido según corresponda a ESTA planta).`;
     const est = await dfsLlamar([{ type: 'text', text: p1 }, ...bloques], MAN_TOOL_ESTRUCTURA, 12000);
     const unidadesIn = dfsLista(est.unidades).filter(u => u && typeof u === 'object' && u.nombre);
     if (!unidadesIn.length) throw new Error(est.__cortado ? 'La respuesta de la IA se cortó por tamaño antes de listar las etapas (la fuente es muy extensa). Probá de nuevo; si se repite, adjuntá menos documentos o dividí el pedido.' : 'La IA no identificó etapas de proceso. Sumá más información (DFS, proyecto o descripción del tratamiento).');
@@ -39229,7 +39256,7 @@ async function manGenerar() {
     let lis = {}, avisoListados = '';
     try {
       showMsg(st, 'loading', 'Armando listados y tablas (equipos, sensores, parámetros, troubleshooting)...');
-      const p1b = `Vas a completar los LISTADOS Y TABLAS del Manual de Operación de una planta de tratamiento de efluentes (ya se definieron las etapas; ahora solo faltan estos listados). Usá SOLO lo que figura en las fuentes; no inventes equipos, marcas, modelos, TAGs ni valores. Si una tabla no tiene datos en las fuentes, dejala vacía.\n\n${MAN_ESTILO}\n\nGLOSARIO ESTÁNDAR (ya está incluido en todos los manuales; en "definiciones" poné SOLO términos propios de esta planta que NO estén acá): ${terminosStd}.\n\nEtapas de la planta, en orden:\n${unidadesIn.map((u, i) => `${i + 1}. ${u.nombre}`).join('\n')}\n\n${fuentes}${refsTxt}\n\nSi hay documentos adjuntos están a continuación.`;
+      const p1b = `Vas a completar los LISTADOS Y TABLAS del Manual de Operación de una planta de tratamiento de efluentes (ya se definieron las etapas; ahora solo faltan estos listados). Usá SOLO lo que figura en las fuentes; no inventes equipos, marcas, modelos, TAGs ni valores. Si una tabla no tiene datos en las fuentes, dejala vacía.\n\n${MAN_ESTILO}\n\nGLOSARIO ESTÁNDAR (ya está incluido en todos los manuales; en "definiciones" poné SOLO términos propios de esta planta que NO estén acá): ${terminosStd}.\n\nEtapas de la planta, en orden:\n${unidadesIn.map((u, i) => `${i + 1}. ${u.nombre}`).join('\n')}\n\n${fuentes}${dfsEquivalenciasTxt(d.datos)}${refsTxt}\n\nSi hay documentos adjuntos están a continuación.`;
       lis = await dfsLlamar([{ type: 'text', text: p1b }, ...bloques], MAN_TOOL_LISTADOS, 12000);
       if (lis.__cortado) avisoListados = ' Los listados (equipos, sensores, parámetros) se cortaron por tamaño: pueden estar incompletos.';
     } catch (e) { lis = {}; avisoListados = ' No pude armar los listados y tablas (' + e.message + '): quedaron vacíos, podés pedirlos con el chat o cargarlos a mano.'; }
@@ -39243,19 +39270,27 @@ async function manGenerar() {
     nuevo.equipos = lis.equipos || []; nuevo.sensores = lis.sensores || [];
     nuevo.troubleshooting = (lis.troubleshooting || []).filter(x => x && x.problema).map(x => ({ etapa: x.etapa || '', problema: x.problema, causa: x.causa || '', accion: x.accion || '' }));
     // lo que no genera la IA y no hay que perder al volver a generar: imágenes, pantallas, anexos propios, aclaraciones del HMI (y el Alcance y los KPI de manuales viejos: ya no salen en el Word, pero se conservan)
-    ['hmi_pantallas', 'diagrama', 'anexos', 'alcance', 'kpi', 'hmi_extra', 'incluir_hmi', 'emergencia', 'mantenimiento', 'alarmas_texto'].forEach(k => { if (d.datos[k] !== undefined) nuevo[k] = d.datos[k]; });
+    ['hmi_pantallas', 'diagrama', 'anexos', 'alcance', 'kpi', 'hmi_extra', 'incluir_hmi', 'emergencia', 'mantenimiento', 'alarmas_texto', 'incongruencias', 'asociaciones'].forEach(k => { if (d.datos[k] !== undefined) nuevo[k] = d.datos[k]; });
     const listado = unidadesIn.map((u, i) => `${i + 1}. ${u.nombre}`).join('\n');
     for (let i = 0; i < unidadesIn.length; i++) {
       const u = unidadesIn[i];
       showMsg(st, 'loading', `Redactando etapa ${i + 1} de ${unidadesIn.length}: ${u.nombre}...`);
       const yaAl = nuevo.unidades.flatMap(x => x.alarmas.map(a => `- ${a.nombre} (${x.nombre})`)).slice(-80);
-      const p2 = `Redactá la sección del Manual de Operación de UNA etapa de la planta.\n\nPlanta: ${nuevo.portada.proyecto}\nEtapas de la planta, en orden:\n${listado}\n\n${yaAl.length ? `ALARMAS YA REGISTRADAS EN ETAPAS ANTERIORES (no las repitas ni las reformules; cada condición se lista una sola vez, en la etapa donde se origina; si también afecta a esta etapa, mencionalo en el texto de funcionamiento):\n${yaAl.join('\n')}\n\n` : ''}ETAPA A REDACTAR: ${u.nombre}\nFicha técnica (fuente de verdad):\n${u.ficha || '(sin datos)'}\n\n${dfsTxt ? dfsTxt.slice(0, 40000) : ''}${MAN_ESTILO}${texto ? `\n\nInstrucciones del usuario a respetar:\n${texto}` : ''}`;
+      const p2 = `Redactá la sección del Manual de Operación de UNA etapa de la planta.\n\nPlanta: ${nuevo.portada.proyecto}\nEtapas de la planta, en orden:\n${listado}\n\n${yaAl.length ? `ALARMAS YA REGISTRADAS EN ETAPAS ANTERIORES (no las repitas ni las reformules; cada condición se lista una sola vez, en la etapa donde se origina; si también afecta a esta etapa, mencionalo en el texto de funcionamiento):\n${yaAl.join('\n')}\n\n` : ''}ETAPA A REDACTAR: ${u.nombre}\nFicha técnica (fuente de verdad):\n${u.ficha || '(sin datos)'}\n\n${dfsTxt ? dfsTxt.slice(0, 40000) : ''}${MAN_ESTILO}${dfsEquivalenciasTxt(d.datos)}${texto ? `\n\nInstrucciones del usuario a respetar:\n${texto}` : ''}`;
       const bloqueRef = refIds.length ? refsBloqueUnidades(refs, u.refs_unidades) : '';
       const p2b = p2 + (refIds.length ? `\n\n${refsReglas(_manIa.refModo)}${bloqueRef ? `\n\nUNIDADES DE REFERENCIA equivalentes (base para esta sección; adaptala a ESTA planta):\n${bloqueRef}${REFS_AVISO_ESTRUCTURA}` : ''}` : '');
       const out = await dfsLlamar([{ type: 'text', text: p2b }], MAN_TOOL_UNIDAD, 6000);
       nuevo.unidades.push({ id: dfsId(), nombre: u.nombre, grupo: u.grupo || '', objetivo: out.objetivo || '', especificaciones: out.especificaciones || '', img: null, descripcion: out.descripcion || '', consideraciones: String(out.consideraciones || '').trim(), rutinas: (out.rutinas || []).filter(r => r && r.verificacion).map(r => ({ frecuencia: MAN_FREC.includes(r.frecuencia) ? r.frecuencia : 'Diario', verificacion: r.verificacion, condicion: r.condicion || '' })), alarmas: (out.alarmas || []).filter(a => a && a.nombre).map(a => ({ nombre: a.nombre, clasificacion: DFS_CLASIF.includes(a.clasificacion) ? a.clasificacion : 'Media' })) });
     }
     const nUnif = manAlarmasUnificar(nuevo.unidades);
+    let avisoIncong = '';
+    if (_manIa.archivos.length + (ctx ? 1 : 0) + (dfsTxt ? 1 : 0) + (texto ? 1 : 0) >= 2) {
+      try {
+        showMsg(st, 'loading', 'Comparando las fuentes entre sí...');
+        const nI = dfsIncongMezclar(nuevo, await dfsDetectarIncongruencias(bloques, fuentes, nuevo));
+        if (nI) avisoIncong = ` Encontré ${nI} incongruencias entre las fuentes (cuadro "Incongruencias entre las fuentes").`;
+      } catch (e) { avisoIncong = ' No pude comparar las fuentes entre sí (' + e.message + '); podés hacerlo con el botón "Buscar incongruencias".'; }
+    }
     nuevo.def_grupos = manDefGruposAuto(nuevo); if (!nuevo.incluir_normativa) nuevo.def_grupos.normativa = false;
     const refNombres = refIds.map(id => (refs.find(r => r.id === id) || {}).nombre).filter(Boolean);
     _manHist.push(JSON.parse(JSON.stringify(d.datos)));
@@ -39263,7 +39298,7 @@ async function manGenerar() {
     if (!d.nombre || d.nombre === 'Manual nuevo') d.nombre = 'Manual de operación ' + (nuevo.portada.proyecto || '').slice(0, 60);
     _manIa = { texto: '', archivos: [], ocupado: false, dfsId: _manIa.dfsId, refModo: _manIa.refModo };
     await manGuardar(); manRender();
-    showMsg(st, 'success', `✓ Manual armado con ${nuevo.unidades.length} etapas.${nUnif ? ` Unifiqué ${nUnif} alarmas repetidas entre etapas.` : ''}${avisoListados} Revisalo: lo que figura como "[completar]" o "A definir" no estaba en las fuentes. Falta adjuntar el logo del cliente, las imágenes de las pantallas del HMI y el diagrama de flujo.${refNombres.length ? ' Referencias usadas: ' + refNombres.join(', ') + '.' : ''}`);
+    showMsg(st, 'success', `✓ Manual armado con ${nuevo.unidades.length} etapas.${nUnif ? ` Unifiqué ${nUnif} alarmas repetidas entre etapas.` : ''}${avisoIncong}${avisoListados} Revisalo: lo que figura como "[completar]" o "A definir" no estaba en las fuentes. Falta adjuntar el logo del cliente, las imágenes de las pantallas del HMI y el diagrama de flujo.${refNombres.length ? ' Referencias usadas: ' + refNombres.join(', ') + '.' : ''}`);
   } catch (e) { _manIa.ocupado = false; manRender(); showMsg(st, 'error', '✕ ' + e.message); }
 }
 
@@ -39407,11 +39442,12 @@ function manRender() {
         <select onchange="_manIa.dfsId=this.value" style="max-width:260px"><option value="">Sin DFS de base</option>${_manDfsLista.map(x => `<option value="${x.id}" ${_manIa.dfsId === x.id ? 'selected' : ''}>DFS: ${esc(x.nombre)}</option>`).join('')}</select>
         <select onchange="manSetOrigen(this.value)" style="max-width:250px"><option value="ninguno" ${!d.origen || d.origen === 'ninguno' ? 'selected' : ''}>Sin proyecto</option><option value="procesos" ${d.origen === 'procesos' ? 'selected' : ''}>Desde un proyecto de Procesos IA</option><option value="flowsheet" ${d.origen === 'flowsheet' ? 'selected' : ''}>Desde un Flowsheet</option></select>
         ${d.origen === 'procesos' || d.origen === 'flowsheet' ? `<select onchange="manSetOrigenProyecto(this.value)" style="flex:1;min-width:200px"><option value="">-- Elegir --</option>${lista.map(x => `<option value="${x.id}" ${d.origen_id === x.id ? 'selected' : ''}>${esc(x.nombre)}${x.cliente ? ' — ' + esc(x.cliente) : ''}</option>`).join('')}</select>` : ''}
-        <select onchange="_manIa.refModo=this.value" style="max-width:270px" title="Cómo usar las referencias de la biblioteca (Cfg Documentación)">${Object.entries(REFS_MODOS).map(([k, v]) => `<option value="${k}" ${(_manIa.refModo || 'guia') === k ? 'selected' : ''}>${v}</option>`).join('')}</select><button class="btn btn-primary btn-sm" onclick="manGenerar()" ${_manIa.ocupado ? 'disabled' : ''}>${hay ? 'Volver a generar' : 'Generar manual'}</button>
+        <select onchange="_manIa.refModo=this.value" style="max-width:270px" title="Cómo usar las referencias de la biblioteca (Cfg Documentación)">${Object.entries(REFS_MODOS).map(([k, v]) => `<option value="${k}" ${(_manIa.refModo || 'guia') === k ? 'selected' : ''}>${v}</option>`).join('')}</select><button class="btn btn-secondary btn-sm" onclick="manBuscarIncongruencias()" title="Compara entre sí los documentos adjuntos (y el DFS, el proyecto o el mensaje) y avisa lo que está en uno y no en otro, nombres distintos del mismo elemento y contradicciones" ${_manIa.ocupado ? 'disabled' : ''}>🔎 Buscar incongruencias</button><button class="btn btn-primary btn-sm" onclick="manGenerar()" ${_manIa.ocupado ? 'disabled' : ''}>${hay ? 'Volver a generar' : 'Generar manual'}</button>
       </div>
       ${_manIa.archivos.length ? `<div style="margin-bottom:10px;display:flex;flex-wrap:wrap;gap:6px">${_manIa.archivos.map((a, i) => `<span class="badge" style="background:var(--surface2);border:1px solid var(--border)">📄 ${esc(a.name)} <span style="cursor:pointer" onclick="manQuitarArchivo(${i})">✕</span></span>`).join('')}</div>` : ''}
       <div id="man-status"></div>
     </div>
+    ${dfsIncongHtml(dt, 'man')}
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
         <div class="card-label" style="margin:0">Portada y encabezado</div>
@@ -39566,7 +39602,7 @@ async function manChatSend() {
       + '\n\n' + dt.unidades.map(u => `UNIDAD id=${u.id} — ${u.nombre}\n[objetivo]\n${u.objetivo}\n[especificaciones]\n${u.especificaciones}\n[descripcion]\n${u.descripcion}\n[consideraciones]\n${u.consideraciones || ''}\nRutinas: ${u.rutinas.map(r => `${r.frecuencia}: ${r.verificacion} → ${r.condicion}`).join(' | ') || '(ninguna)'}\nAlarmas: ${u.alarmas.map(a => `${a.nombre} [${a.clasificacion}]`).join('; ') || '(ninguna)'}`).join('\n\n')
       + '\n\nANEXOS: ' + (dt.anexos.map(a => `id=${a.id} "${a.titulo}"`).join('; ') || '(ninguno)');
     const hist = d.chat_historial.slice(0, -1).slice(-8).map(m => `${m.role === 'user' ? 'Usuario' : 'Asistente'}: ${m.content}`).join('\n');
-    const prompt = `Estás ayudando a ajustar el Manual de Operación "${d.nombre}" de una planta de tratamiento de efluentes.\n\n${MAN_ESTILO}\n\nDocumento actual:\n${docTxt}\n\n${hist ? 'Conversación reciente:\n' + hist + '\n\n' : ''}Pedido del usuario: ${msg}\n\nAplicá el pedido con "acciones". Para modificar el texto de una sección, devolvé el texto COMPLETO de esa sección con el cambio incorporado (no solo la parte nueva). No inventes datos que el usuario no dio: si falta uno, preguntalo en "reply" sin aplicar nada. En "reply" contá brevemente qué cambiaste.`;
+    const prompt = `Estás ayudando a ajustar el Manual de Operación "${d.nombre}" de una planta de tratamiento de efluentes.\n\n${MAN_ESTILO}${dfsEquivalenciasTxt(dt)}\n\nDocumento actual:\n${docTxt}\n\n${hist ? 'Conversación reciente:\n' + hist + '\n\n' : ''}Pedido del usuario: ${msg}\n\nAplicá el pedido con "acciones". Para modificar el texto de una sección, devolvé el texto COMPLETO de esa sección con el cambio incorporado (no solo la parte nueva). No inventes datos que el usuario no dio: si falta uno, preguntalo en "reply" sin aplicar nada. En "reply" contá brevemente qué cambiaste.`;
     const out = await dfsLlamar(prompt, MAN_TOOL_CAMBIOS, 8000);
     const snap = JSON.parse(JSON.stringify(dt));
     const n = manAplicarAcciones(dt, out.acciones);
