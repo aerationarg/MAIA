@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.9";
+  const APP_VERSION = "v.10";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -12528,7 +12528,10 @@ function procesosStep2PropagarCadena(hastaHoja) {
   const orden = dd.orden || [];
   const mapeos = dd.mapeos || {};
   const ponderaciones = {};
-  const idxHasta = hastaHoja ? orden.indexOf(hastaHoja) : orden.length - 1;
+  let idxHasta = hastaHoja ? orden.indexOf(hastaHoja) : orden.length - 1;
+  if (hastaHoja && idxHasta >= 0) {   // si toma datos de una unidad que figura más adelante en el tren, también se propaga hasta ahí
+    try { const deps = procesosDepsUnidades(p), vistos = new Set(), cola = [hastaHoja]; while (cola.length) { const n = cola.pop(); if (vistos.has(n)) continue; vistos.add(n); idxHasta = Math.max(idxHasta, orden.indexOf(n)); [...(deps[n] || [])].forEach(x => cola.push(x)); } } catch (e) { /* se sigue con el orden del tren */ }
+  }
   // Si alguna unidad tiene fórmulas que usan valores de OTRA unidad, se arman las planillas de todo el tren (si no, la referencia a una unidad que todavía no se abrió daría #REF!)
   const conReferencias = orden.some(n => procesosStep2UnidadesReferidas(n, dd).length);
   if (conReferencias) orden.forEach(n => { try { procesosStep2GetHF(n); } catch (_e) { /* se sigue con las que se puedan */ } });
@@ -13171,7 +13174,7 @@ function procesosGuiaIr(k) {
   procesosPopAbrir('unidad', n);
   const h = procesosGuiaHoja(n);
   // si es la que toca (las anteriores ya están guardadas), se propone sola; si se saltea el orden, se pide con el botón
-  if (!h.propuesta && !h.confirmada && !h.autoCompletado && !h.modoCalculo && procesosModoConsulta(p) && !u.slice(0, k).some(x => !procesosGuiaHoja(x).confirmada)) procesosGuiaProponer(n);
+  if (!h.propuesta && !h.confirmada && !h.autoCompletado && !h.modoCalculo && procesosModoConsulta(p) && !procesosSinIA(p) && !u.slice(0, k).some(x => !procesosGuiaHoja(x).confirmada)) procesosGuiaProponer(n);
 }
 function procesosGuiaSiguiente(nombre) {
   const u = procesosUnidadesTren(procesosCurrentProyecto), i = u.indexOf(nombre);
@@ -13200,15 +13203,16 @@ function procesosGuiaComo(p) {
   const n = procesosUnidadesTren(p).length;
   const op = (modo, titulo, texto) => `<button type="button" class="ps2-opcion" onclick="procesosGuiaElegir('${modo}')"><div style="font-weight:700;font-size:15px;margin-bottom:3px">${titulo}</div><div class="hint" style="margin:0">${texto}</div></button>`;
   return { titulo: '¿Cómo definimos los valores?', subtitulo: `El tren tiene ${n} unidad${n === 1 ? '' : 'es'}.`, sinChat: true,
-    izquierda: `<div style="max-width:560px;margin:14px auto">${op('uno', '🙋 Una por una, conmigo', 'La IA propone los valores de cada unidad; vos los revisás, corregís y confirmás antes de pasar a la siguiente.')}${op('auto', '⚡ Que la IA haga todas de una', 'Completa todas seguidas sin preguntar. Al final ves cómo quedó y guardás.')}<p class="hint" style="text-align:center">En los dos casos primero se confirman los criterios generales.</p></div>`,
+    izquierda: `<div style="max-width:560px;margin:14px auto">${op('uno', '🙋 Una por una, conmigo', 'La IA propone los valores de cada unidad; vos los revisás, corregís y confirmás antes de pasar a la siguiente.')}${op('auto', '⚡ Que la IA haga todas de una', 'Completa todas seguidas sin preguntar. Al final ves cómo quedó y guardás.')}${op('manual', '✍️ Sin IA: completo yo', 'MAIA carga lo que sale del Paso 1 (balance y datos del sitio) y vos completás el resto. La IA solo revisa si se lo pedís.')}<p class="hint" style="text-align:center">Con la IA, primero se confirman los criterios generales. Sin IA no hace falta.</p>${procesosPlanCalculoHtml(p)}</div>`,
     pie: '<button class="btn btn-secondary" style="width:auto" onclick="procesosPopCerrar()">Ahora no</button>' };
 }
 async function procesosGuiaElegir(modo) {
   const p = procesosCurrentProyecto, st = procesosStep2State;
   st.guiaModo = modo;
-  await procesosSaveProyecto({ diseno_data: Object.assign({}, p.diseno_data, { modo_consulta: modo !== 'auto' }) }, p);
+  await procesosSaveProyecto({ diseno_data: Object.assign({}, p.diseno_data, { modo_consulta: modo !== 'auto', modo_ia: modo === 'manual' ? 'sin' : 'con' }) }, p);
   if (procesosCurrentProyecto !== p) return;
   st.vista = null; renderProcesosStepContent();
+  if (modo === 'manual') { st.guiaModo = ''; procesosGuiaSinIATodas(); return; }
   const c = procesosCriterios(p);
   if (!c.confirmados) { procesosPopAbrir('criterios'); if (!c.items.length) procesosCriteriosProponer(); return; }
   procesosGuiaDespuesDeCriterios();
@@ -13235,6 +13239,7 @@ async function procesosGuiaProponer(nombre) {
 async function procesosGuiaConfirmar(nombre) {
   const p = procesosCurrentProyecto, st = procesosStep2State, s = _procesosPop;
   if (!s || s.trabajando || _procesosStep2ChatEnviando[nombre]) return;
+  if (procesosSinIA(p)) { const f = procesosGuiaFaltantes(nombre); if (f.length && !confirm(`En ${nombre} todavía ${f.length === 1 ? 'falta 1 dato' : 'faltan ' + f.length + ' datos'}:\n\n${f.slice(0, 8).map(c => '• ' + c.label).join('\n')}${f.length > 8 ? '\n…' : ''}\n\nSe guarda como está (decisión tuya). ¿Guardar igual?`)) return; }
   s.trabajando = `Guardando ${nombre}…`; s.error = ''; st.ultimoErrorChat = null; procesosPopDibujar();
   let falla = '';
   try {
@@ -13277,15 +13282,16 @@ function procesosGuiaUnidadEstado(p, s) {
   if (h.modoCalculo) return Object.assign(base, { izquierda: `<p style="font-size:14px">Esta unidad se completa a mano (modo ${h.modoCalculo === 'excel' ? 'Mi Excel' : 'Simple'}).</p>`, pie: aLista + btn('Siguiente →', `procesosGuiaSiguiente('${safe}')`, 'btn-primary') });
   if (!h.confirmada && !h.autoCompletado) {
     const antes = u.slice(0, u.indexOf(nombre)).filter(x => !procesosGuiaHoja(x).confirmada);
-    return Object.assign(base, { izquierda: `<div class="ps2-espera"><div style="font-size:14px">Todavía no tiene valores.</div>${antes.length ? `<div class="hint" style="margin:0;max-width:420px">Falta guardar ${antes.map(esc).join(', ')}. Conviene ir en orden, porque esta unidad toma datos de las anteriores.</div>` : ''}${btn('✦ Proponer valores', `procesosGuiaProponer('${safe}')`, 'btn-primary')}</div>`, pie: btn('Saltear →', `procesosGuiaSiguiente('${safe}')`) });
+    return Object.assign(base, { izquierda: `<div class="ps2-espera"><div style="font-size:14px">Todavía no tiene valores.</div>${antes.length ? `<div class="hint" style="margin:0;max-width:420px">Falta guardar ${antes.map(esc).join(', ')}. Conviene ir en orden, porque esta unidad toma datos de las anteriores.</div>` : ''}${procesosSinIA(p) ? btn('📥 Completar con el Paso 1', `procesosGuiaSinIAUna('${safe}')`, 'btn-primary') + btn('✦ Proponer con IA', `procesosGuiaProponer('${safe}')`) : btn('✦ Proponer valores', `procesosGuiaProponer('${safe}')`, 'btn-primary')}</div>`, pie: btn('Saltear →', `procesosGuiaSiguiente('${safe}')`) });
   }
   const d = procesosGuiaDatos(nombre), td = procesosPopTd;
   const tabla = filas => `<table style="width:100%;border-collapse:collapse">${filas}</table>`;
-  const izquierda = `${d.resultados.length ? `<div class="card-label" style="margin:0 0 4px">Resultados</div>${tabla(d.resultados.map(x => `<tr><td style="${td};width:26px;${x.mal ? 'color:var(--red);font-weight:700' : ''}">${x.mal ? '✕' : '✓'}</td><td style="${td};${x.mal ? 'color:var(--red);font-weight:600' : ''}">${esc(x.c.label)}<div class="hint" style="margin:0;font-size:11.5px">${esc([x.c.rango, x.c.rango_limite ? 'límite ' + x.c.rango_limite : ''].filter(Boolean).join(' · '))}</div></td><td style="${td};text-align:right;font-weight:600">${esc(procesosGuiaNum(x.v))}</td><td style="${td}">${esc(x.c.unidad || '')}</td></tr>`).join(''))}` : ''}
+  let izquierda = `${d.resultados.length ? `<div class="card-label" style="margin:0 0 4px">Resultados</div>${tabla(d.resultados.map(x => `<tr><td style="${td};width:26px;${x.mal ? 'color:var(--red);font-weight:700' : ''}">${x.mal ? '✕' : '✓'}</td><td style="${td};${x.mal ? 'color:var(--red);font-weight:600' : ''}">${esc(x.c.label)}<div class="hint" style="margin:0;font-size:11.5px">${esc([x.c.rango, x.c.rango_limite ? 'límite ' + x.c.rango_limite : ''].filter(Boolean).join(' · '))}</div></td><td style="${td};text-align:right;font-weight:600">${esc(procesosGuiaNum(x.v))}</td><td style="${td}">${esc(x.c.unidad || '')}</td></tr>`).join(''))}` : ''}
     <div class="card-label" style="margin:12px 0 4px">Valores adoptados (${d.entradas.length})</div>
     ${d.entradas.length ? tabla(d.entradas.map(x => `<tr><td style="${td}">${esc(x.c.label)}</td><td style="${td};white-space:nowrap">${esc(x.c.simbolo || '')}</td><td style="${td};text-align:right;font-weight:600">${esc(procesosGuiaNum(x.v))}</td><td style="${td}">${esc(x.c.unidad || '')}</td></tr>`).join('')) : '<p class="hint">Sin datos cargados.</p>'}`;
+  if (procesosSinIA(p)) { const iz = izquierda.indexOf('<div class="card-label" style="margin:12px 0 4px">Valores adoptados'); izquierda = (iz >= 0 ? izquierda.slice(0, iz) : izquierda) + procesosGuiaEditablesHtml(nombre, d); }
   const listo = h.confirmada && !procesosStep2HojaDesactualizada(nombre);
-  return Object.assign(base, { izquierda, pie: (listo ? btn('Siguiente →', `procesosGuiaSiguiente('${safe}')`, 'btn-primary') : btn('✔ Está bien, guardar y seguir →', `procesosGuiaConfirmar('${safe}')`, 'btn-green')) + aLista + (listo ? '' : btn('✦ Volver a proponer', `procesosGuiaProponer('${safe}')`)) });
+  return Object.assign(base, { izquierda, pie: (listo ? btn('Siguiente →', `procesosGuiaSiguiente('${safe}')`, 'btn-primary') : btn('✔ Está bien, guardar y seguir →', `procesosGuiaConfirmar('${safe}')`, 'btn-green')) + aLista + (procesosSinIA(p) ? btn('🔎 Revisar con IA', 'procesosGuiaRevisarIA()') : '') + (listo ? '' : btn(procesosSinIA(p) ? '✦ Proponer con IA' : '✦ Volver a proponer', `procesosGuiaProponer('${safe}')`)) });
 }
 
 // Que la IA haga todas, una atrás de otra, con el avance a la vista
@@ -13320,7 +13326,7 @@ function procesosGuiaAutoCont() {
 function procesosGuiaResumen(p, s) {
   const u = procesosUnidadesTren(p), st = procesosStep2State, dd = p.diseno_data || {};
   const datos = u.map(n => ({ n, h: procesosGuiaHoja(n), d: procesosGuiaDatos(n) }));
-  const sanas = datos.filter(x => x.h.autoCompletado && !x.h.confirmada && !x.h.propuesta && !x.h.modoCalculo && !x.d.problemas.length);
+  const sanas = datos.filter(x => x.h.autoCompletado && !x.h.confirmada && !x.h.propuesta && !x.h.modoCalculo && !x.d.problemas.length && !(procesosSinIA(p) && procesosGuiaFaltantes(x.n).length));
   const pendientes = u.filter(procesosGuiaPendiente);
   const confirmadas = {}; u.forEach(n => { if (procesosGuiaHoja(n).confirmada) confirmadas[n] = true; });
   let diagrama = ''; try { diagrama = procesosStep2TrenDiagramaHtml(procesosStep2GruposDesdeActual(p), { confirmadas }); } catch (e) { console.warn('Diagrama:', e.message); }
@@ -13330,11 +13336,12 @@ function procesosGuiaResumen(p, s) {
     return `<div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-top:10px">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="flex:1;min-width:180px">${i + 1}. ${esc(x.n)}</b><span style="color:${e[2]};font-size:12.5px;font-weight:600">${e[0]} ${esc(e[1])}</span><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosGuiaIr(${i})">Revisar</button></div>
       ${con || x.d.entradas.length ? procesosClaveHtml(x.n, st.claveAbierta === x.n) : ''}
+      ${procesosSinIA(p) && !x.h.confirmada ? (nf => nf ? `<div style="margin-top:6px;font-size:12.5px;color:#b8860b;font-weight:600">Faltan ${nf} dato${nf === 1 ? '' : 's'} por completar</div>` : '')(procesosGuiaFaltantes(x.n).length) : ''}
       ${mal.length ? `<div style="margin-top:6px;font-size:12.5px">${mal.map(r => `<div style="color:var(--red);font-weight:600">✕ ${esc(r.c.label)}: <b>${esc(procesosGuiaNum(r.v))}</b> ${esc(r.c.unidad || '')}</div>`).join('')}</div>` : ''}</div>`;
   };
 
   const cumpl = procesosSinVuelco(p) ? [] : (dd.cumplimiento || []);
-  const izquierda = `${(st.guiaErrores || []).length ? `<p class="hint" style="color:var(--red)">No se pudieron completar:<br>${st.guiaErrores.map(esc).join('<br>')}</p>` : ''}${diagrama}${datos.map(bloque).join('')}${procesosGuiaServiciosHtml(p)}
+  const izquierda = `${procesosSinIA(p) && st.guiaMsgSinIA ? `<p class="hint" style="margin:0 0 8px">${esc(st.guiaMsgSinIA)}</p>` : ''}${(st.guiaErrores || []).length ? `<p class="hint" style="color:var(--red)">No se pudieron completar:<br>${st.guiaErrores.map(esc).join('<br>')}</p>` : ''}${diagrama}${datos.map(bloque).join('')}${procesosGuiaServiciosHtml(p)}
     ${cumpl.length ? `<div class="card-label" style="margin:14px 0 4px">Cumplimiento de los límites de vuelco</div>${cumpl.map(r => `<div style="font-size:13px;color:${r.cumple ? 'var(--green)' : 'var(--red)'}">${r.cumple ? '✓' : '✕'} ${esc(r.parametro)}: ${esc(procesosGuiaNum(r.valor_final))} ${esc(r.unidad || '')} (límite ${esc(procesosGuiaNum(r.limite))})</div>`).join('')}` : ''}`;
   const pie = (sanas.length ? `<button class="btn btn-green" style="width:auto" onclick="procesosGuiaGuardarSanas()">✓ Guardar ${sanas.length === 1 ? 'la que no tiene avisos' : `las ${sanas.length} sin avisos`}</button>` : '')
     + (pendientes.length ? `<button class="btn ${sanas.length ? 'btn-secondary' : 'btn-primary'}" style="width:auto" onclick="procesosGuiaSiguiente('')">Ir a la primera pendiente →</button><span class="hint" style="margin:0;align-self:center">${pendientes.length === 1 ? 'Falta' : 'Faltan'} guardar ${pendientes.length} de ${u.length}.</span>`
@@ -13343,7 +13350,7 @@ function procesosGuiaResumen(p, s) {
 }
 async function procesosGuiaGuardarSanas() {
   const p = procesosCurrentProyecto, s = _procesosPop; if (!s || s.trabajando) return;
-  const lista = procesosUnidadesTren(p).filter(n => { const h = procesosGuiaHoja(n); return h.autoCompletado && !h.confirmada && !h.propuesta && !h.modoCalculo && !procesosGuiaDatos(n).problemas.length; });
+  const lista = procesosUnidadesTren(p).filter(n => { const h = procesosGuiaHoja(n); return h.autoCompletado && !h.confirmada && !h.propuesta && !h.modoCalculo && !procesosGuiaDatos(n).problemas.length && !(procesosSinIA(p) && procesosGuiaFaltantes(n).length); });
   s.error = '';
   for (const n of lista) {
     s.trabajando = `Guardando ${n}…`; procesosPopDibujar();
@@ -13359,6 +13366,7 @@ async function procesosStep2DespuesDeAplicar(p) {
   try {
     await procesosStep2LibresGenerarPendientes().catch(e => console.warn('Unidades libres:', e.message));
     await procesosPCOfrecerModeloAlConfirmarTren().catch(e => console.warn('Modelo de planta compacta:', e.message));
+    await procesosServiciosDetectarTodos(true).catch(e => console.warn('Equipos compartidos:', e.message));   // se arman antes de calcular las unidades
   } finally { procesosDesbloquear(); }
   if (_procesosPCTren) await new Promise(res => { _procesosPCTren.alCerrar = res; });
   if (procesosCurrentProyecto === p && Number(p._viewingStep || p.paso_actual) === 2 && procesosUnidadesTren(p).some(procesosGuiaPendiente)) procesosPopAbrir('como');
@@ -13690,7 +13698,7 @@ const PROC_SITUACION = { propio: 'Propio de esta unidad', compartido: 'Compartid
 const PROC_GRUPO_NOMBRE = { aire: 'Soplantes', bombeo: 'Bombas', dosificacion: 'Dosificadoras', otro: 'Equipo compartido' };
 const procesosEquiposDe = h => (h && Array.isArray(h.equipos)) ? h.equipos : [];
 const procesosServicios = p => { const s = ((p && p.diseno_data) || {}).servicios; return Array.isArray(s) ? s : []; };
-const procesosUnidadesTren = p => { const dd = (p && p.diseno_data) || {}; return procesosAuxAlFinal((dd.orden || []).filter(n => dd.hojas && dd.hojas[n] && dd.hojas[n].seleccionada), dd.hojas); };
+const procesosUnidadesTren = p => procesosOrdenCalculo(p);   // primero lo independiente; al final lo que toma datos de más de una hoja
 const procesosSq = s => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
 // ── Planilla v2 (la "superadora"): tiene Bases de diseño, hojas auxiliares y columnas Bloque / Tipo ──
@@ -14179,9 +14187,9 @@ function procesosClaveHtml(nombre, abierta) {
 
 // ── Equipos compartidos: detectarlos sin IA y juntar los soplantes ──
 const procesosEsSoplante = e => e && e.clase === 'aire' && /soplante/.test(procesosNormTxt(e.nombre)) && !/membrana/.test(procesosNormTxt(e.nombre));
-async function procesosServiciosDetectarTodos() {
+async function procesosServiciosDetectarTodos(silencioso) {
   const p0 = procesosCurrentProyecto, st = procesosStep2State; if (!p0 || st.serviciosOcupado) return;
-  if (!procesosEsPlanillaV2()) { alert('La planilla de este proyecto es la vieja: no declara qué equipos necesita cada unidad, así que no puedo detectarlos sola.\n\nOpciones: cargar los equipos con "✦ Proponer equipos con IA" en "🧩 Cómo es esta unidad" de cada unidad, o pasar el proyecto a la planilla nueva (botón "Cambiar" del Paso 2: reinicia el Paso 2).'); return; }
+  if (!procesosEsPlanillaV2()) { if (silencioso) return; alert('La planilla de este proyecto es la vieja: no declara qué equipos necesita cada unidad, así que no puedo detectarlos sola.\n\nOpciones: cargar los equipos con "✦ Proponer equipos con IA" en "🧩 Cómo es esta unidad" de cada unidad, o pasar el proyecto a la planilla nueva (botón "Cambiar" del Paso 2: reinicia el Paso 2).'); return; }
   const tren = procesosUnidadesTren(p0); if (!tren.length) return;
   st.serviciosOcupado = true; st.serviciosMsg = ''; const s = _procesosPop; if (s) { s.trabajando = 'Buscando los equipos de cada unidad…'; procesosPopDibujar(); }
   try {
@@ -14212,6 +14220,167 @@ function procesosGuiaServiciosHtml(p) {
 // "Requerimiento de aire" (planilla vieja) tiene que ir después de todo lo que usa aire, no antes del digestor
 const procesosEsAireAux = (n, h) => /^(requerimiento de aire|req\.? ?(de )?aire)/.test(procesosNormTxt(String((h && h.hojaBase) || n)));
 const procesosAuxAlFinal = (orden, hojas) => orden.filter(n => !procesosEsAireAux(n, hojas && hojas[n])).concat(orden.filter(n => procesosEsAireAux(n, hojas && hojas[n])));
+// ── Procesos IA · orden de cálculo, equipos al armar el tren y modo sin IA ──
+// De qué unidades toma datos cada una según el tren: la que le da la entrada (en serie interna, la anterior; si viene de un grupo en paralelo, todas; si es en serie, la última)
+function procesosDepsDeGrupos(grupos) {
+  const deps = {}, flujo = procesosStep2TrenFlujo(grupos);
+  grupos.forEach((g, gi) => {
+    if (g.tipo === 'auxiliar') return;
+    g.instancias.forEach(inst => {
+      const set = new Set();
+      (flujo.porInstancia[inst.nombre] || []).forEach(e => {
+        if (e.tipo !== 'unidad' && e.tipo !== 'lodos') return;
+        if (e.gi === gi) { if (e.nombre !== inst.nombre) set.add(e.nombre); return; }
+        const gg = grupos[e.gi]; if (!gg) return;
+        const ins = gg.disposicion === 'serie' && gg.instancias.length > 1 ? [gg.instancias[gg.instancias.length - 1]] : gg.instancias;
+        ins.forEach(i => { if (i.nombre !== inst.nombre) set.add(i.nombre); });
+      });
+      deps[inst.nombre] = set;
+    });
+  });
+  return deps;
+}
+// Ídem con lo ya definido: fórmulas propias que nombran otra unidad y conexiones que toman un resultado de otra hoja
+function procesosDepsUnidades(p) {
+  const dd = p.diseno_data || {}, deps = procesosDepsDeGrupos(procesosStep2GruposDesdeActual(p)), nombres = new Set(Object.keys(deps));
+  nombres.forEach(n => {
+    try { procesosStep2UnidadesReferidas(n, dd).forEach(x => deps[n].add(x)); } catch (e) { /* sin fórmulas */ }
+    ((dd.mapeos || {})[n] || []).forEach(m => (m.fuentes || []).forEach(f => { if (f && f.origen === 'hoja' && f.hoja) deps[n].add(f.hoja); }));
+    deps[n] = new Set([...deps[n]].filter(x => nombres.has(x) && x !== n));
+  });
+  return deps;
+}
+// Primero lo independiente; al final lo que toma datos de más de una hoja y lo que depende de eso. Nunca antes de lo que necesita.
+function procesosOrdenPorDeps(lista, deps) {
+  const en = new Set(lista), d = n => [...((deps && deps[n]) || [])].filter(x => en.has(x));
+  const tarde = new Set(lista.filter(n => d(n).length >= 2));
+  for (let cambio = true; cambio;) { cambio = false; lista.forEach(n => { if (!tarde.has(n) && d(n).some(x => tarde.has(x))) { tarde.add(n); cambio = true; } }); }
+  const out = [], resto = lista.slice(), listo = x => d(x).every(y => out.includes(y));
+  while (resto.length) {
+    let i = resto.findIndex(x => !tarde.has(x) && listo(x));
+    if (i < 0) i = resto.findIndex(listo);
+    if (i < 0) i = 0;   // dependencia circular: se sigue en el orden del tren
+    out.push(resto.splice(i, 1)[0]);
+  }
+  return out;
+}
+function procesosOrdenCalculo(p) {
+  const dd = (p && p.diseno_data) || {}, hojas = dd.hojas || {};
+  const base = procesosAuxAlFinal((dd.orden || []).filter(n => hojas[n] && hojas[n].seleccionada), hojas);
+  try {
+    const aux = base.filter(n => procesosEsAireAux(n, hojas[n]));
+    return procesosOrdenPorDeps(base.filter(n => !aux.includes(n)), procesosDepsUnidades(p)).concat(aux);
+  } catch (e) { console.warn('Orden de cálculo:', e.message); return base; }
+}
+// Resumen para el diseñador: en qué orden se calcula, qué toma datos de varias hojas y qué equipos comparten
+function procesosPlanCalculoHtml(p) {
+  const orden = procesosUnidadesTren(p); if (orden.length < 2) return '';
+  let deps = {}; try { deps = procesosDepsUnidades(p); } catch (e) { deps = {}; }
+  const varias = orden.filter(n => deps[n] && deps[n].size >= 2);
+  let srv = ''; try { srv = procesosServicios(p).map(s => ({ s, c: [...new Set(procesosServicioConsumos(p, s).map(x => x.unidad))] })).filter(x => x.c.length).map(x => `<div>🔗 <b>${esc(x.s.nombre)}</b> alimenta ${x.c.map(esc).join(', ')}</div>`).join(''); } catch (e) { srv = ''; }
+  return `<div class="card" style="margin:12px 0;font-size:13px"><div class="card-label">Cómo se van a calcular</div>
+    <div>${orden.map((n, i) => `${i + 1}. ${esc(n)}`).join(' → ')}</div>
+    ${varias.length ? `<div class="hint" style="margin:6px 0 0">Van después las que toman datos de más de una hoja: ${varias.map(n => `<b>${esc(n)}</b> (de ${[...deps[n]].map(esc).join(' y ')})`).join('; ')}.</div>` : ''}
+    ${srv ? `<div style="margin-top:6px">${srv}</div>` : ''}</div>`;
+}
+function procesosPlanTrenPropuestoHtml(grupos) {
+  let orden = [], deps = {};
+  try { deps = procesosDepsDeGrupos(grupos); orden = procesosOrdenPorDeps(grupos.filter(g => g.tipo !== 'auxiliar').flatMap(g => g.instancias.map(i => i.nombre)).filter(n => !procesosEsAireAux(n, null)), deps); } catch (e) { return ''; }
+  if (orden.length < 2) return '';
+  const varias = orden.filter(n => deps[n] && deps[n].size >= 2);
+  return `<div class="card" style="margin-bottom:12px;font-size:13px"><div class="card-label">Orden en que se van a calcular</div><div>${orden.map((n, i) => `${i + 1}. ${esc(n)}`).join(' → ')}</div>
+    ${varias.length ? `<div class="hint" style="margin:6px 0 0">Las que toman datos de más de una hoja se calculan al final: ${varias.map(n => `<b>${esc(n)}</b> (de ${[...deps[n]].map(esc).join(' y ')})`).join('; ')}.</div>` : ''}
+    <div class="hint" style="margin:6px 0 0">Al aplicar el tren, MAIA también busca los equipos que comparten varias unidades (por ejemplo, un soplante) para que los cálculos ya los tengan en cuenta.</div></div>`;
+}
+
+// ── Modo sin IA ──
+const procesosSinIA = p => ((p && p.diseno_data) || {}).modo_ia === 'sin';
+// Los datos de sitio de la planilla v3 ("Bases de diseño") que salen del Paso 1, sin preguntar
+async function procesosBasesTraerSilencioso() {
+  if (!procesosEsPlanillaV2()) return 0;
+  const p = procesosCurrentProyecto, nombre = 'Bases de diseño';
+  const hojaDD = ((p.diseno_data || {}).hojas || {})[nombre]; if (!hojaDD) return 0;
+  const hf = procesosStep2GetHF(nombre), model = procesosStep2State.hojaModels[nombre]; if (!hf || !model) return 0;
+  const fij = procesosFijados(hojaDD);
+  const props = procesosBasesDesdePaso1(p).map(x => { const c = model.cells.find(k => k.ref === x.ref); return c ? Object.assign(x, { c, actual: hf.getCellValue({ sheet: 0, row: c.row, col: c.col }) }) : null; }).filter(x => x && !fij.has(x.ref) && !procesosIgualV(x.actual, x.valor));
+  if (!props.length) return 0;
+  const fecha = new Date().toLocaleDateString('es-AR');
+  await procesosStep2GuardarSinDesconfirmar(nombre, h => {
+    h.seleccionada = false; h.valores = Object.assign({}, h.valores); h.motivos = Object.assign({}, h.motivos);
+    props.forEach(x => { hf.setCellContents({ sheet: 0, row: x.c.row, col: x.c.col }, [[x.valor]]); h.valores[x.ref] = x.valor; h.motivos[x.ref] = { motivo: 'Del Paso 1: ' + x.de, origen: 'Paso 1', fecha }; });
+  });
+  if (procesosStep2State.hfShared) procesosStep2State.hfShared.rebuildAndRecalculate();
+  return props.length;
+}
+// Datos editables de una unidad que siguen vacíos o con error (lo que tiene que completar el diseñador)
+function procesosGuiaFaltantes(nombre) {
+  let hf = null; try { hf = procesosStep2GetHF(nombre); } catch (e) { return []; }
+  const model = procesosStep2State.hojaModels[nombre], p = procesosCurrentProyecto; if (!hf || !model || !p) return [];
+  const dd = p.diseno_data || {}, conMapeo = new Set(((dd.mapeos || {})[nombre] || []).map(m => m.celda)), fij = procesosFijados((dd.hojas || {})[nombre]);
+  const noAplican = procesosFilasDeOtraOpcion(nombre), ocultas = procesosOcultasDe(nombre);
+  return model.cells.filter(c => !c.isFormula && !conMapeo.has(c.ref) && !fij.has(c.ref) && !ocultas.has(c.ref) && !noAplican.has(c.ref) && !procesosEsOpcional(c)).filter(c => procesosStep2CeldaFalta(hf, c));
+}
+// Una unidad: conecta lo que sale del balance del Paso 1 (caudal y cargas que le llegan) y deja el resto para que lo cargue el diseñador. No llama a la IA.
+async function procesosSinIAUnidad(nombre) {
+  const p = procesosCurrentProyecto, dd0 = p.diseno_data || {};
+  try { procesosStep2GetHF(nombre); } catch (e) { return { n: 0 }; }
+  await procesosEficienciasCargar();
+  try { procesosStep2PropagarCadena(nombre); } catch (e) { /* se sigue con lo que haya */ }
+  let r = { mapeos: ((dd0.mapeos || {})[nombre]) || [], n: 0 };
+  try { r = procesosBalMapeos(p, nombre, r.mapeos, procesosBalanceCalcular(p, procesosBalEficiencias())); } catch (e) { console.warn('Balance de ingreso:', e.message); }
+  const dd = Object.assign({}, p.diseno_data);
+  dd.mapeos = Object.assign({}, dd.mapeos, { [nombre]: r.mapeos });
+  dd.hojas = Object.assign({}, dd.hojas);
+  const h = Object.assign({ seleccionada: true, valores: {}, chat: [], confirmada: false }, dd.hojas[nombre], { autoCompletado: true, sinIA: true });
+  try { h.mapeosFirma = procesosStep2FirmaConexiones(p, nombre, procesosStep2TrenFlujo(procesosStep2GruposDesdeActual(p))); } catch (e) { /* sin firma */ }
+  dd.hojas[nombre] = h;
+  await procesosSaveProyecto({ diseno_data: dd }, p);
+  try { procesosStep2PropagarCadena(nombre); } catch (e) { /* se muestra lo que haya */ }
+  return { n: r.n };
+}
+// Todas las unidades, en el orden de cálculo
+async function procesosGuiaSinIATodas() {
+  const p = procesosCurrentProyecto, st = procesosStep2State;
+  const lista = procesosUnidadesTren(p).filter(n => { const h = procesosGuiaHoja(n); return !h.modoCalculo && !h.confirmada && !h.propuesta; });
+  procesosBloquear('Completando con los datos del Paso 1…');
+  let bases = 0, conectadas = 0; const errores = [];
+  try {
+    try { bases = await procesosBasesTraerSilencioso(); } catch (e) { errores.push('Datos del sitio: ' + e.message); }
+    for (const n of lista) {
+      try { conectadas += (await procesosSinIAUnidad(n)).n; } catch (e) { errores.push(n + ': ' + e.message); }
+      if (procesosCurrentProyecto !== p) return;
+    }
+  } finally { procesosDesbloquear(); }
+  st.guiaErrores = errores;
+  st.guiaMsgSinIA = `Cargué ${conectadas} dato${conectadas === 1 ? '' : 's'} del balance del Paso 1${bases ? ' y ' + bases + ' del sitio' : ''}. El resto lo completás vos en cada unidad; la IA solo revisa si se lo pedís.`;
+  renderProcesosStepContent(); procesosPopAbrir('resumen');
+}
+async function procesosGuiaSinIAUna(nombre) {
+  const s = _procesosPop; if (!s || s.trabajando) return;
+  s.trabajando = `Completando ${nombre} con el Paso 1…`; s.error = ''; procesosPopDibujar();
+  try { await procesosSinIAUnidad(nombre); } catch (e) { s.error = '✕ ' + e.message; }
+  s.trabajando = ''; if (_procesosPop === s) procesosPopDibujar();
+}
+async function procesosGuiaSetValor(nombre, ref, val) {
+  const t = String(val).trim().replace(',', '.');
+  await procesosStep2SetValor(nombre, ref, t === '' ? '' : (isNaN(Number(t)) ? val : t));
+  if (_procesosPop) procesosPopDibujar();
+}
+function procesosGuiaRevisarIA() {
+  procesosPopEnviar('🔎 Revisá los valores de esta unidad, que cargué a partir del Paso 1: decime si hay algo mal, fuera de rango o incoherente con las demás unidades. Si está todo bien, decímelo y no propongas cambios; si ves un error claro, proponelo para que yo decida.');
+}
+// Tabla de valores editables de una unidad (modo sin IA)
+function procesosGuiaEditablesHtml(nombre, d) {
+  const safe = procesosSq(nombre), td = procesosPopTd, hf = procesosStep2GetHF(nombre);
+  const falt = procesosGuiaFaltantes(nombre), faltRefs = new Set(falt.map(c => c.ref));
+  const crudo = c => { const v = hf.getCellValue({ sheet: 0, row: c.row, col: c.col }); return typeof v === 'number' ? String(Number(v.toPrecision(10))) : (v == null || procesosStep2EsError(v) ? '' : String(v)); };
+  const campo = c => `<input class="ps2-pop-valor" value="${esc(crudo(c))}" placeholder="${esc(c.rango || '')}" style="width:96px;text-align:right;font-weight:700;padding:5px 6px${faltRefs.has(c.ref) ? ';border:2px solid #b8860b' : ''}" onchange="procesosGuiaSetValor('${safe}','${c.ref}',this.value)" />`;
+  const fila = c => `<tr><td style="${td}">${esc(c.label)}${c.rango ? `<div class="hint" style="margin:0;font-size:11.5px">Rango: ${esc(c.rango)}</div>` : ''}</td><td style="${td};white-space:nowrap">${esc(c.simbolo || '')}</td><td style="${td}">${campo(c)}</td><td style="${td}">${esc(c.unidad || '')}</td></tr>`;
+  const tabla = filas => `<table style="width:100%;border-collapse:collapse">${filas}</table>`;
+  const conValor = d.entradas.map(x => x.c).filter(c => !faltRefs.has(c.ref));
+  return `${falt.length ? `<div class="card-label" style="margin:12px 0 4px;color:#b8860b">Para completar (${falt.length})</div>${tabla(falt.map(fila).join(''))}` : '<p class="hint" style="margin:10px 0 0;color:var(--green)">✓ No quedan datos vacíos.</p>'}
+    <div class="card-label" style="margin:12px 0 4px">Valores cargados (${conValor.length})</div>${conValor.length ? tabla(conValor.map(fila).join('')) : '<p class="hint">Sin datos cargados.</p>'}`;
+}
 
 // ── Pantalla: grupos compartidos del proyecto ──
 function procesosServiciosCardHtml(p) {
@@ -14743,6 +14912,8 @@ const procesosBalEficiencias = () => (_procesosEficienciasEmpresa === currentEmp
 // ¿Qué dato de ingreso es esta celda? 'DBO', 'SST'... o 'caudal' (diario). null si no es de los que el balance sabe dar.
 function procesosBalCeldaIngreso(c) {
   const t = procesosNormTxt(c.label);
+  // planilla v3: el caudal que recibe la unidad suele decir "Caudal total diario", "Caudal diario" o "Caudal a neutralizar" (sin la palabra ingreso)
+  if (/^caudal (total diario|diario( total)?|a neutralizar)( \(|$)/.test(t) && /\bm3 (d|dia|dias)\b/.test(procesosNormTxt(String(c.unidad || '').replace('³', '3'))) && !/balance|descarga/.test(t)) return PROC_BAL_Q;
   if (!/ingreso|ingresa|entrada|influente|afluente/.test(t) || /salida|egreso|efluente final|remocion|eficiencia|carga|lodo|barro|buscad|limite|admisible|fraccion|relacion|porcentaje|factor|indice|densidad|tasa|dosis|coeficiente/.test(t)) return null;
   const u = procesosNormTxt(String(c.unidad || '').replace('³', '3'));
   if (/caudal/.test(t)) return /\bm3 (d|dia|dias)\b/.test(u) && !/pico|maxim|horari|recircul|purga|aire|bombe/.test(t) ? PROC_BAL_Q : null;
@@ -15786,6 +15957,7 @@ function procesosStep2TrenPropuestoHtml() {
       <div class="card-label">Diagrama del tren</div>
       ${procesosStep2TrenDiagramaHtml(st.trenPropuesto.grupos)}
     </div>
+    ${procesosPlanTrenPropuestoHtml(st.trenPropuesto.grupos)}
     ${procesosStep2TrenMaterialHtml(st.trenPropuesto.grupos)}
     ${procesosStep2TrenVerificacionHtml(st)}
     ${procesosStep2TrenAlternativaHtml(st)}
