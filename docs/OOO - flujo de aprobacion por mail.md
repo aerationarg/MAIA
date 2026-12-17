@@ -52,10 +52,11 @@ Sin este paso, cualquier cambio en una fila pendiente mandaría otro mail de apr
 **b)** **Control → Condición**. Nombre: **EsNovedad**
 - Izquierda (*expresión*):
   ```
-  or(equals(outputs('Cambios')?['body/ColumnHasChanged/Estado'],true),equals(triggerOutputs()?['body/{VersionNumber}'],'1.0'))
+  or(equals(outputs('Cambios')?['body/ColumnHasChanged/Estado'],true),equals(outputs('Cambios')?['body/SinceVersionExisted'],false),equals(triggerOutputs()?['body/{VersionNumber}'],'1.0'))
   ```
 - Operador: **es igual a**
 - Derecha (*expresión*): `true`
+- Nota: la segunda condición cubre las solicitudes nuevas. El flujo de escritura crea la fila y enseguida le completa la persona; el desencadenador junta las dos cosas en una ejecución en la versión 2.0, donde Estado figura sin cambios.
 - Rama **Si es falso**: **Control → Terminar**, estado **Cancelado**.
 - Rama **Si es verdadero**: vacía.
 
