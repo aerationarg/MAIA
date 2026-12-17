@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.7";
+  const APP_VERSION = "v.8";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -53224,6 +53224,7 @@ async function continueLoginAfterEmpresa() {
   if (_hzLinkInicial) hallazgosLinkProcesar();
   if (_oooLinkInicial) oooLinkProcesar();
   setTimeout(msAutoConectar, 1200);   // sin frenar la entrada
+  setTimeout(acadRecordarAlEntrar, 9000);   // Academia: recordatorio diario de lo que vence
 }
 
 // ── Sidebar navigation ────────────────────────────────
@@ -54786,7 +54787,7 @@ async function acadGuardar(lista, item) {
 }
 async function acadBorrar(id) { const r = await supaFetch(`/rest/v1/academia_items?id=eq.${id}`, { method: 'DELETE', headers: acadH() }); if (!r.ok) throw new Error(await acadErrTxt(r)); }
 // Configuración (quiénes ven todo, si se avisa por campanita): app_config con contador para no pisar a otra persona
-function acadCfgNorm(c) { if (typeof c === 'string') { try { c = JSON.parse(c); } catch (e) { c = null; } } c = c && typeof c === 'object' ? c : {}; return { n: Number(c.n) || 0, gestores: [...new Set((Array.isArray(c.gestores) ? c.gestores : []).map(x => String(x).toLowerCase()).filter(Boolean))], avisar: c.avisar === true }; }
+function acadCfgNorm(c) { if (typeof c === 'string') { try { c = JSON.parse(c); } catch (e) { c = null; } } c = c && typeof c === 'object' ? c : {}; return { n: Number(c.n) || 0, gestores: [...new Set((Array.isArray(c.gestores) ? c.gestores : []).map(x => String(x).toLowerCase()).filter(Boolean))], avisar: c.avisar === true, recordar: c.recordar !== false, diasAviso: Number(c.diasAviso) > 0 ? Math.floor(Number(c.diasAviso)) : 30, horasAnuales: Number(c.horasAnuales) > 0 ? Number(c.horasAnuales) : 0 }; }
 async function acadCfgGuardar() {
   const hoy = acadCfgNorm(await supaConfigGetSeguro(ACAD_CFG_KEY));
   if (hoy.n !== _acad.cfg.n) { _acad.err = 'Otra persona cambió la configuración mientras editabas. Recargá la solapa.'; throw new Error(_acad.err); }
@@ -54856,6 +54857,7 @@ async function acadCargar() {
     await pstCargar(true); _pstPerf = await oooPerfiles();
     _acad.cfg = acadCfgNorm(await supaConfigGetSeguro(ACAD_CFG_KEY));
     _acad.caps = await acadLeer('capacitaciones'); _acad.matriz = await acadLeer('matriz'); _acad.reg = await acadLeer('registro', acadAlcance());
+    await acadPedidosCargar();
   } catch (e) { _acad.err = e.message; }
 }
 async function acadAbrir() {
@@ -54864,7 +54866,7 @@ async function acadAbrir() {
   acadRender();
 }
 function acadVistasPermitidas() {
-  const v = [['mi', 'Mi formación'], ['catalogo', 'Catálogo']];
+  const v = [['mi', 'Mi formación'], ['catalogo', 'Catálogo'], ['pedidos', `Pedidos${acadPedPendientes().length ? ' (' + acadPedPendientes().length + ')' : ''}`]];
   if (acadGestion() || acadEsCoord()) v.push(['cumpl', 'Cumplimiento']);
   if (acadGestion()) { v.push(['matriz', 'Matriz']); v.push(['valid', `Validaciones${acadPendientesValidar().length ? ' (' + acadPendientesValidar().length + ')' : ''}`]); }
   if (currentSector === 'Admin' || currentSector === 'RRHH') v.push(['cfg', 'Configuración']);
@@ -54881,7 +54883,7 @@ function acadRender() {
 function acadVistaHtml() {
   if (_acad.err && !_acad.caps.length && !_acad.matriz.length) return '';
   if (!acadVistasPermitidas().some(v => v[0] === _acadVista)) _acadVista = 'mi';
-  return { mi: () => acadFormacionHtml(acadMiEmail(), true), catalogo: acadCatalogoHtml, cumpl: acadCumplHtml, matriz: acadMatrizHtml, valid: acadValidHtml, cfg: acadCfgHtml }[_acadVista]();
+  return { mi: () => acadFormacionHtml(acadMiEmail(), true), catalogo: acadCatalogoHtml, pedidos: acadPedidosHtml, cumpl: acadCumplHtml, matriz: acadMatrizHtml, valid: acadValidHtml, cfg: acadCfgHtml }[_acadVista]();
 }
 function acadVista(v) { _acadVista = v; if (v !== 'catalogo') _acadCapSel = null; if (v !== 'cumpl') _acadPersona = null; _acadF = null; acadRender(); }
 function acadPintar() { const e = document.getElementById('acad-vista'); if (e) e.innerHTML = acadVistaHtml(); else acadRender(); }
@@ -54903,11 +54905,12 @@ function acadFormacionHtml(email, propio) {
   const ordenar = l => l.sort((a, b) => ['vencida', 'rechazada', 'pendiente', 'en_curso', 'en_validacion', 'al_dia'].indexOf(a.est.estado) - ['vencida', 'rechazada', 'pendiente', 'en_curso', 'en_validacion', 'al_dia'].indexOf(b.est.estado));
   const otras = extra.map(g => `<div style="border-top:1px solid var(--border);padding:6px 0;font-size:13px"><a href="#" onclick="acadAbrirCap('${g.capId}');return false">${esc(acadCap(g.capId).titulo)}</a> ${acadChip(g.estado === 'completada' && g.vigente_hasta && g.vigente_hasta < hoy ? 'vencida' : g.estado === 'completada' ? 'al_dia' : g.estado)} <span class="hint" style="display:inline">${g.fecha ? esc(pstFechaTxt(g.fecha)) : ''}${g.nota != null && g.nota !== '' ? ' · nota ' + esc(String(g.nota)) : ''}</span></div>`).join('');
   return `<div class="card" style="margin:0"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center"><div><h3 style="margin:0">${propio ? 'Mi formación' : esc(p.nombre)}</h3><div class="hint" style="margin:2px 0 0">${esc(p.sector || 'Sin sector')}${ri ? ' · ' + esc(pstRolNombreCompleto(ri.rol)) : ' · sin rol asignado'}</div></div>
-    <div style="text-align:right"><div style="font-size:13px">Obligatorias al día: <b>${r.alDia}</b> de <b>${r.obl}</b></div>${acadBarra(r.pct)}</div></div>
+    <div style="text-align:right"><div style="font-size:13px">Obligatorias al día: <b>${r.alDia}</b> de <b>${r.obl}</b></div>${acadBarra(r.pct)}<div class="hint" style="margin:2px 0 0">Horas de capacitación ${pstHoy().slice(0, 4)}: <b>${esc(acadHorasTxt(acadHoras(email)))}</b></div></div></div>
+    ${acadBannerHtml(email, propio)}
     ${r.venc || r.pend || r.valid ? `<div class="hint" style="margin:6px 0 0">${r.pend ? r.pend + ' pendiente(s)' : ''}${r.atras ? ' (' + r.atras + ' atrasada(s))' : ''}${r.venc ? ' · ' + r.venc + ' vencida(s)' : ''}${r.valid ? ' · ' + r.valid + ' en validación' : ''}</div>` : ''}
     ${!r.filas.length && !extra.length ? `<p class="hint" style="margin:12px 0 0">${acadGestion() && !_acad.caps.length ? 'Todavía no hay capacitaciones cargadas: empezá por el Catálogo.' : 'Por ahora no tenés capacitaciones asignadas.'}</p>` : ''}
     ${sec('Obligatorias', ordenar(de('obligatoria')))}${sec('Sugeridas', ordenar(de('sugerida')))}${sec('Opcionales', ordenar(de('opcional')))}${extra.length ? `<div style="margin-top:14px"><b style="font-size:13px">Otras realizadas (${extra.length})</b>${otras}</div>` : ''}
-    ${propio ? '<p class="hint" style="margin:14px 0 0">¿Hiciste una capacitación que no figura acá? Buscala en el Catálogo y marcala como hecha.</p>' : ''}</div>`;
+    ${propio ? '<p class="hint" style="margin:14px 0 0">¿Hiciste una capacitación que no figura acá? Buscala en el Catálogo y marcala como hecha. ¿Querés hacer una? <a href="#" onclick="acadPedidoNuevo();return false">Pedila acá</a>.</p>' : ''}</div>`;
 }
 
 // ── Registrar que la hice (con feedback) ──
@@ -54918,6 +54921,7 @@ function acadFormPintar() {
   const el = document.getElementById('acad-form'); if (!el) return; const f = _acadF; if (!f) { el.innerHTML = ''; return; }
   if (f.asistencia) { el.innerHTML = acadAsistenciaHtml(); return; }
   if (f.evalua) { el.innerHTML = acadEvalHtml(); return; }
+  if (f.pedido) { el.innerHTML = acadPedidoFormHtml(); return; }
   const cap = acadCap(f.capId) || {}, inp = 'width:100%;font-size:13px', sel = (k, ops) => `<select style="${inp}" onchange="acadFormSet('${k}',this.value)"><option value="">—</option>${ops.map(([v, t]) => `<option value="${v}" ${String(f[k]) === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
   el.innerHTML = `<div class="card" style="border:1px solid var(--accent, #2a6df4)"><div class="card-label">Registrar: ${esc(cap.titulo || '')}</div>
     <div style="display:flex;gap:10px;flex-wrap:wrap"><label style="font-size:12px;flex:1 1 150px">Fecha en que la hiciste<input type="date" value="${esc(f.fecha)}" max="${pstHoy()}" style="${inp}" onchange="acadFormSet('fecha',this.value)" /></label>
@@ -55048,7 +55052,8 @@ function acadCumplHtml() {
   const sectores = {}; D.forEach(d => { const s = d.p.sector || 'Sin sector', x = sectores[s] || (sectores[s] = { s, personas: 0, obl: 0, al: 0 }); x.personas++; x.obl += d.obl; x.al += d.alDia; });
   const th = t => `<th style="text-align:left;padding:3px 8px;font-size:12px">${t}</th>`, td = (t, extra) => `<td style="padding:3px 8px;font-size:13px;${extra || ''}">${t}</td>`;
   return `<div class="card" style="margin:0"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><div class="card-label" style="margin:0">Por persona</div><span class="hint" style="margin:0">${acadGestion() ? 'Todas las personas' : 'Personas de tu sector'} · tocá una fila para ver su detalle</span><span style="margin-left:auto;display:flex;gap:6px">${g ? '<button class="btn btn-secondary btn-sm" onclick="acadAsistenciaAbrir(\'\')">Cargar asistencia</button>' : ''}<button class="btn btn-secondary btn-sm" onclick="acadExcel()">Descargar Excel</button></span></div>
-    <div style="overflow:auto;max-height:50vh;margin-top:8px"><table style="border-collapse:collapse;width:100%"><thead style="position:sticky;top:0;background:var(--surface)"><tr>${th('Persona')}${th('Sector')}${th('Rol')}${th('Obligatorias')}${th('Al día')}${th('Pendientes')}${th('Vencidas')}${th('Cumplimiento')}</tr></thead><tbody>${D.map(d => `<tr onclick="acadPersonaVer('${esc(d.p.email)}')" style="cursor:pointer;border-top:1px solid var(--border)">${td(esc(d.p.nombre))}${td(esc(d.p.sector || ''))}${td(acadRolDe(d.p.email) ? esc(acadRolDe(d.p.email).rol.nombre) : '<span class="hint" style="display:inline">sin rol</span>')}${td(d.obl)}${td(d.alDia)}${td(d.pend + (d.atras ? ` <span style="color:#b3261e">(${d.atras} atras.)</span>` : ''))}${td(d.venc, d.venc ? 'color:#b3261e' : '')}${td(acadBarra(d.pct))}</tr>`).join('')}</tbody></table></div></div>
+    <div style="overflow:auto;max-height:50vh;margin-top:8px"><table style="border-collapse:collapse;width:100%"><thead style="position:sticky;top:0;background:var(--surface)"><tr>${th('Persona')}${th('Sector')}${th('Rol')}${th('Obligatorias')}${th('Al día')}${th('Pendientes')}${th('Vencidas')}${th('Cumplimiento')}${th('Horas ' + pstHoy().slice(0, 4))}</tr></thead><tbody>${D.map(d => `<tr onclick="acadPersonaVer('${esc(d.p.email)}')" style="cursor:pointer;border-top:1px solid var(--border)">${td(esc(d.p.nombre))}${td(esc(d.p.sector || ''))}${td(acadRolDe(d.p.email) ? esc(acadRolDe(d.p.email).rol.nombre) : '<span class="hint" style="display:inline">sin rol</span>')}${td(d.obl)}${td(d.alDia)}${td(d.pend + (d.atras ? ` <span style="color:#b3261e">(${d.atras} atras.)</span>` : ''))}${td(d.venc, d.venc ? 'color:#b3261e' : '')}${td(acadBarra(d.pct))}${td(esc(acadHorasTxt(acadHoras(d.p.email))))}</tr>`).join('')}</tbody></table></div></div>
+    ${acadAtencionHtml()}
     <div class="card"><div class="card-label">Por capacitación</div>${porCap.length ? `<div style="overflow:auto;max-height:40vh"><table style="border-collapse:collapse;width:100%"><thead><tr>${th('Capacitación')}${th('Convocados')}${th('Al día')}${th('Pendientes')}${th('Vencidas')}${th('Cumplimiento')}${th('Utilidad')}</tr></thead><tbody>${porCap.map(x => `<tr style="border-top:1px solid var(--border)">${td(`<a href="#" onclick="acadAbrirCap('${x.c.id}');return false">${esc(x.c.titulo)}</a>`)}${td(x.n)}${td(x.al)}${td(x.pend)}${td(x.venc)}${td(acadBarra(x.pct))}${td(x.util != null ? x.util.toFixed(1) + '/5' : '—')}</tr>`).join('')}</tbody></table></div>` : '<p class="hint" style="margin:0">Todavía no hay capacitaciones asignadas.</p>'}</div>
     ${g ? `<div class="card"><div class="card-label">Por sector (obligatorias)</div><div style="overflow:auto"><table style="border-collapse:collapse;width:100%"><thead><tr>${th('Sector')}${th('Personas')}${th('Obligatorias')}${th('Al día')}${th('Cumplimiento')}</tr></thead><tbody>${Object.values(sectores).sort((a, b) => sectoresCmp(a.s, b.s)).map(x => `<tr style="border-top:1px solid var(--border)">${td(esc(x.s))}${td(x.personas)}${td(x.obl)}${td(x.al)}${td(acadBarra(x.obl ? Math.round(100 * x.al / x.obl) : null))}</tr>`).join('')}</tbody></table></div></div>` : ''}`;
 }
@@ -55056,7 +55061,7 @@ function acadPersonaVer(email) { _acadPersona = email || null; acadPintar(); }
 function acadExcel() {
   try {
     const D = acadCumplDatos(), caps = _acad.caps.filter(c => c.estado === 'publicada'), wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Persona', 'Sector', 'Rol', 'Obligatorias', 'Al día', 'Pendientes', 'Atrasadas', 'Vencidas', 'En validación', 'Cumplimiento %']].concat(D.map(d => [d.p.nombre, d.p.sector || '', acadRolDe(d.p.email) ? acadRolDe(d.p.email).rol.nombre : '', d.obl, d.alDia, d.pend, d.atras, d.venc, d.valid, d.pct == null ? '' : d.pct]))), 'Por persona');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Persona', 'Sector', 'Rol', 'Obligatorias', 'Al día', 'Pendientes', 'Atrasadas', 'Vencidas', 'En validación', 'Cumplimiento %', 'Horas ' + pstHoy().slice(0, 4)]].concat(D.map(d => [d.p.nombre, d.p.sector || '', acadRolDe(d.p.email) ? acadRolDe(d.p.email).rol.nombre : '', d.obl, d.alDia, d.pend, d.atras, d.venc, d.valid, d.pct == null ? '' : d.pct, acadHoras(d.p.email).horas]))), 'Por persona');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Persona', 'Sector', 'Capacitación', 'Código', 'Carácter', 'Estado', 'Fecha', 'Nota', 'Vigente hasta', 'Plazo']].concat(D.flatMap(d => d.filas.map(x => [d.p.nombre, d.p.sector || '', x.cap.titulo, x.cap.codigo, x.caracter, (ACAD_ESTADOS[x.est.estado] || [x.est.estado])[0].replace('✓ ', ''), x.est.reg ? x.est.reg.fecha || '' : '', x.est.reg && x.est.reg.nota != null ? x.est.reg.nota : '', x.est.reg ? x.est.reg.vigente_hasta || '' : '', x.vence || ''])))), 'Detalle');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Capacitación', 'Código', 'Categoría', 'Modalidad', 'Horas', 'Vigencia (meses)', 'Destinatarios']].concat(caps.map(c => [c.titulo, c.codigo, c.categoria || '', acadModTxt(c.modalidad), c.duracion_h || '', c.vigencia_meses || '', acadResumenDestinos(c)]))), 'Catálogo');
     XLSX.writeFile(wb, `Academia - cumplimiento ${pstHoy()}.xlsx`);
@@ -55128,7 +55133,7 @@ function acadCfgHtml() {
   return `<div class="card" style="margin:0"><div class="card-label">Quiénes ven y gestionan todo</div><p class="hint" style="margin-top:0">Admin, RR.HH. y SGI siempre ven todo. Acá sumás personas de otros sectores (por ejemplo, Dirección).</p>
     ${g.length ? g.map(e => `<div style="display:flex;gap:8px;align-items:center;padding:3px 0;font-size:13px"><span>${esc(acadPerfil(e).nombre)}</span><button class="btn btn-secondary btn-sm" onclick="acadCfgGestor('${esc(e)}',false)">Quitar</button></div>`).join('') : '<p class="hint" style="margin:0">Nadie sumado.</p>'}
     <div style="margin-top:8px"><select style="max-width:300px" onchange="acadCfgGestor(this.value,true)"><option value="">+ Sumar a una persona…</option>${resto.map(p => `<option value="${esc(p.email)}">${esc(p.nombre)}${p.sector ? ' — ' + esc(p.sector) : ''}</option>`).join('')}</select></div>
-    <label style="font-size:13px;display:flex;gap:6px;align-items:center;margin-top:14px"><input type="checkbox" ${_acad.cfg.avisar ? 'checked' : ''} onchange="acadCfgAvisar(this.checked)" /> Avisar por campanita (certificados para validar, capacitaciones asignadas, resultados). Apagado = modo prueba.</label></div>`;
+    <label style="font-size:13px;display:flex;gap:6px;align-items:center;margin-top:14px"><input type="checkbox" ${_acad.cfg.avisar ? 'checked' : ''} onchange="acadCfgAvisar(this.checked)" /> Avisar por campanita (certificados para validar, capacitaciones asignadas, resultados). Apagado = modo prueba.</label></div>${acadCfgExtraHtml()}`;
 }
 async function acadCfgGestor(email, alta) {
   if (!email || !(currentSector === 'Admin' || currentSector === 'RRHH')) return; const g = _acad.cfg.gestores, antes = g.slice();
@@ -55141,7 +55146,7 @@ async function acadCfgAvisar(v) { const antes = _acad.cfg.avisar; _acad.cfg.avis
 async function maiaChatAcademia(input) {
   if (!_acad.caps.length && !_acad.matriz.length && !_acad.err) await acadCargar(); if (_acad.err) return 'No pude leer la Academia: ' + _acad.err;
   const q = (input && input.consulta) || 'mi_formacion', yo = acadMiEmail();
-  const resumenP = email => { const r = acadResumen(email), p = acadPerfil(email); return { persona: p.nombre, sector: p.sector, rol: acadRolDe(email) ? pstRolNombreCompleto(acadRolDe(email).rol) : null, obligatorias: r.obl, al_dia: r.alDia, pendientes: r.pend, atrasadas: r.atras, vencidas: r.venc, en_validacion: r.valid, cumplimiento_pct: r.pct,
+  const resumenP = email => { const r = acadResumen(email), p = acadPerfil(email); return { persona: p.nombre, sector: p.sector, rol: acadRolDe(email) ? pstRolNombreCompleto(acadRolDe(email).rol) : null, obligatorias: r.obl, al_dia: r.alDia, pendientes: r.pend, atrasadas: r.atras, vencidas: r.venc, en_validacion: r.valid, cumplimiento_pct: r.pct, horas_de_capacitacion_este_anio: acadHoras(email).horas, para_atender: acadParaAtender(email).map(i => ({ capacitacion: i.cap.titulo, situacion: acadAtenderTxt(i) })),
     capacitaciones: r.filas.map(x => ({ capacitacion: x.cap.titulo, caracter: x.caracter, estado: (ACAD_ESTADOS[x.est.estado] || [x.est.estado])[0].replace('✓ ', ''), plazo: x.vence || undefined, fecha: x.est.reg && x.est.reg.fecha || undefined, nota: x.est.reg && x.est.reg.nota != null ? x.est.reg.nota : undefined, vigente_hasta: x.est.reg && x.est.reg.vigente_hasta || undefined })) }; };
   if (q === 'mi_formacion') return JSON.stringify(resumenP(yo));
   if (q === 'persona') {
@@ -55154,13 +55159,14 @@ async function maiaChatAcademia(input) {
     const b = procesosNormTxt(String((input && input.capacitacion) || '')), l = _acad.caps.filter(c => c.estado === 'publicada' && (!b || procesosNormTxt(c.titulo + ' ' + c.codigo + ' ' + (c.categoria || '')).includes(b)));
     return JSON.stringify(l.slice(0, 40).map(c => ({ codigo: c.codigo, titulo: c.titulo, categoria: c.categoria, modalidad: acadModTxt(c.modalidad), horas: c.duracion_h || undefined, vigencia_meses: c.vigencia_meses || undefined, pide_certificado: !!c.certificado_requerido, tiene_evaluacion: acadEvActiva(c), descripcion: c.descripcion || undefined, material: c.recurso_url || undefined })));
   }
-  return 'Consulta desconocida. Opciones: mi_formacion, persona, cumplimiento, catalogo.';
+  if (q === 'pedidos') { const l = _acadPed.map(x => ({ persona: acadPerfil(x.persona).nombre, capacitacion: acadPedidoTitulo(x), estado: (ACAD_PEDIDO_ESTADOS[x.estado] || [x.estado])[0], pedido: String(x.creado || '').slice(0, 10), motivo: x.motivo || undefined })); return l.length ? JSON.stringify(l.slice(0, 60)) : 'No hay pedidos de capacitación que este usuario pueda ver.'; }
+  return 'Consulta desconocida. Opciones: mi_formacion, persona, cumplimiento, catalogo, pedidos.';
 }
 const MAIA_CHAT_TOOL_ACADEMIA = {
   name: 'consultar_academia',
   description: 'Consulta la Academia de MAIA (capacitaciones del personal): qué capacitaciones le corresponden a alguien (obligatorias, sugeridas, opcionales), cuáles hizo, cuáles tiene pendientes o vencidas, su cumplimiento, y el catálogo de capacitaciones. Los datos de otras personas solo los ven RR.HH., SGI y Admin (y el coordinador, de su sector).',
   input_schema: { type: 'object', properties: {
-    consulta: { type: 'string', enum: ['mi_formacion', 'persona', 'cumplimiento', 'catalogo'], description: 'mi_formacion: la del propio usuario. persona: la de otra (indicá "persona"). cumplimiento: resumen de personas con pendientes (solo gestión y coordinadores). catalogo: capacitaciones publicadas (podés filtrar con "capacitacion").' },
+    consulta: { type: 'string', enum: ['mi_formacion', 'persona', 'cumplimiento', 'catalogo', 'pedidos'], description: 'pedidos: pedidos de capacitación que el usuario puede ver (los suyos, los de su sector si es coordinador, todos si es gestión). mi_formacion: la del propio usuario (incluye horas del año y lo que tiene por vencer). persona: la de otra (indicá "persona"). cumplimiento: resumen de personas con pendientes (solo gestión y coordinadores). catalogo: capacitaciones publicadas (podés filtrar con "capacitacion").' },
     persona: { type: 'string', description: 'Nombre o email (consulta "persona").' }, capacitacion: { type: 'string', description: 'Texto para buscar en el catálogo (título, código o categoría).' }
   }, required: ['consulta'] }
 };
@@ -55323,6 +55329,199 @@ function acadEvAnalisisHtml(c) {
   if (!acadEvActiva(c)) return ''; const filas = _acad.reg.filter(r => r.capId === c.id && r.origen === 'evaluacion' && Array.isArray(r.respuestas)), pr = c.evaluacion.preguntas; if (filas.length < 3) return '';
   const l = pr.map((q, i) => { const v = filas.filter(r => r.respuestas.length === pr.length), mal = v.filter(r => r.respuestas[i] !== q.correcta).length; return { i, q, n: v.length, mal, pct: v.length ? Math.round(100 * mal / v.length) : 0 }; }).filter(x => x.n && x.mal).sort((a, b) => b.pct - a.pct).slice(0, 5);
   return l.length ? `<details style="margin-top:8px"><summary style="font-size:13px;cursor:pointer">Preguntas con más errores (${filas.length} intentos)</summary><ul style="margin:6px 0 0 18px;font-size:13px">${l.map(x => `<li>${x.pct}% la erró (${x.mal} de ${x.n}): ${esc(x.q.texto)}</li>`).join('')}</ul></details>` : '';
+}
+
+// ── Academia · recordatorios, pedidos de capacitación y horas por persona (v.8) ───────────────────
+// Recordatorios: qué tiene cada persona por vencer, vencido o atrasado; banner en su formación, aviso por campanita (una vez por ítem, sin repetir) y botón "Avisar" para gestión y coordinadores.
+// Pedidos: la persona pide una capacitación del catálogo u otra nueva; el coordinador da el visto bueno (si hay) y RR.HH./SGI aprueban; al aprobar queda asignada.
+// Horas: horas de capacitación completadas por persona en el año.
+const ACAD_PEDIDO_ESTADOS = { pend_coord: ['Espera visto bueno del coordinador', '#fff4e0', '#8a5a00'], pend_rrhh: ['Espera aprobación de RR.HH.', '#fff4e0', '#8a5a00'], aprobado: ['✓ Aprobado', '#e6f4ea', '#1e6b34'], rechazado: ['Rechazado', '#fdeaea', '#b3261e'], cancelado: ['Cancelado', '#eef1f4', '#445'] };
+let _acadPed = [], _acadAvisos = [], _acadPF = null;
+const acadDiasAviso = () => Math.max(1, Number(_acad.cfg.diasAviso) || 30);
+const acadDias = (a, b) => Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 86400000);
+function acadSemana(iso) { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + 3 - ((d.getDay() + 6) % 7)); const e = new Date(d.getFullYear(), 0, 4); return d.getFullYear() + 'W' + (1 + Math.round(((d - e) / 86400000 - 3 + ((e.getDay() + 6) % 7)) / 7)); }
+
+// ── Horas ──
+function acadHoras(email, anio) {
+  anio = String(anio || pstHoy().slice(0, 4)); const vistos = new Set(); let h = 0, n = 0;
+  _acad.reg.filter(r => r.persona === email && r.estado === 'completada' && !r.anulado && String(r.fecha || '').slice(0, 4) === anio).forEach(r => {
+    const cap = acadCap(r.capId); if (!cap || vistos.has(cap.id)) return; vistos.add(cap.id); n++; h += Number(cap.duracion_h) || 0;
+  });
+  return { horas: Math.round(h * 10) / 10, n, meta: Number(_acad.cfg.horasAnuales) || 0 };
+}
+const acadHorasTxt = h => `${String(h.horas).replace('.', ',')} h${h.meta ? ' de ' + h.meta : ''}`;
+
+// ── Recordatorios ──
+// Ítems de una persona que piden atención: obligatorias vencidas, por vencer (dentro de los días de aviso) o con plazo vencido o por vencer
+function acadParaAtender(email) {
+  const hoy = pstHoy(), lim = acadSumaDias(hoy, acadDiasAviso()), out = [];
+  acadRequisitos(email).filter(x => x.caracter === 'obligatoria').forEach(x => {
+    const e = acadEstado(email, x.cap.id), g = e.reg, base = { cap: x.cap, capId: x.cap.id };
+    if (e.estado === 'vencida') out.push(Object.assign(base, { tipo: 'vencida', fecha: g.vigente_hasta, dias: acadDias(g.vigente_hasta, hoy) }));
+    else if (e.estado === 'al_dia' && g && g.vigente_hasta && g.vigente_hasta <= lim) out.push(Object.assign(base, { tipo: 'por_vencer', fecha: g.vigente_hasta, dias: acadDias(hoy, g.vigente_hasta) }));
+    else if (['pendiente', 'en_curso', 'rechazada'].includes(e.estado) && x.vence) {
+      if (x.vence < hoy) out.push(Object.assign(base, { tipo: 'atrasada', fecha: x.vence, dias: acadDias(x.vence, hoy) }));
+      else if (x.vence <= lim) out.push(Object.assign(base, { tipo: 'plazo', fecha: x.vence, dias: acadDias(hoy, x.vence) }));
+    }
+  });
+  const peso = { vencida: 0, atrasada: 1, por_vencer: 2, plazo: 3 }; return out.sort((a, b) => peso[a.tipo] - peso[b.tipo] || a.dias - b.dias);
+}
+function acadAtenderTxt(i) {
+  const d = i.dias;
+  if (i.tipo === 'vencida') return `venció hace ${d} día${d === 1 ? '' : 's'}`;
+  if (i.tipo === 'atrasada') return `el plazo pasó hace ${d} día${d === 1 ? '' : 's'}`;
+  return `${i.tipo === 'plazo' ? 'plazo' : 'vence'} ${d === 0 ? 'hoy' : d === 1 ? 'mañana' : 'en ' + d + ' días'} (${pstFechaTxt(i.fecha)})`;
+}
+// Clave que identifica "ya avisé de esto": los vencidos y atrasados se repiten una vez por semana; lo que está por vencer, una vez por tramo (más de 7 días / dentro de la semana)
+function acadAvisoClave(i) {
+  const s = acadSemana(pstHoy());
+  return i.tipo === 'vencida' || i.tipo === 'atrasada' ? `${i.capId}|${i.tipo}|${i.fecha}|${s}` : `${i.capId}|${i.tipo}|${i.fecha}|${i.dias <= 7 ? '7' : 'n'}`;
+}
+function acadBannerHtml(email, propio) {
+  const l = acadParaAtender(email); if (!l.length) return '';
+  return `<div style="margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(234,170,0,.13);font-size:13px"><b>${propio ? 'Para atender' : 'Requiere atención'} (${l.length})</b>${l.map(i => `<div style="margin-top:2px;color:${i.tipo === 'vencida' || i.tipo === 'atrasada' ? '#b3261e' : 'inherit'}">• <a href="#" onclick="acadAbrirCap('${i.capId}');return false">${esc(i.cap.titulo)}</a>: ${esc(acadAtenderTxt(i))}</div>`).join('')}</div>`;
+}
+async function acadAvisosCargar(filtros) { try { _acadAvisos = await acadLeer('avisos', filtros || null); } catch (e) { _acadAvisos = []; throw e; } }
+// Avisa a una persona (una sola campanita con todo lo pendiente). Devuelve cuántos ítems nuevos avisó (0 si ya estaba avisado todo)
+async function acadAvisarPersona(email, yaCargados) {
+  const p = acadPerfil(email); if (!p.id) return 0;
+  const todos = acadParaAtender(email); if (!todos.length) return 0;
+  if (!yaCargados) await acadAvisosCargar({ persona: 'eq.' + encodeURIComponent(email) });
+  const ya = new Set(_acadAvisos.filter(a => a.persona === email).map(a => a.clave)), nuevos = todos.filter(i => !ya.has(acadAvisoClave(i)));
+  if (!nuevos.length) return 0;
+  const tit = todos.length === 1 ? 'Capacitación para atender' : `${todos.length} capacitaciones para atender`;
+  await notifCreate(p.id, tit, todos.slice(0, 5).map(i => `${i.cap.titulo}: ${acadAtenderTxt(i)}`).join(' · ') + (todos.length > 5 ? ` · y ${todos.length - 5} más` : ''), 'academia');
+  for (const i of nuevos) { const a = { persona: email, ref: i.capId, clave: acadAvisoClave(i), fecha: pstHoy() }; await acadGuardar('avisos', a); _acadAvisos.push(a); }
+  return nuevos.length;
+}
+// Al entrar a MAIA (una vez por día): si hay algo por vencer o vencido, queda en la campanita
+async function acadRecordarAlEntrar() {
+  try {
+    if (!currentUser || !tabsPermitidas().includes('academia')) return; const yo = acadMiEmail(), k = 'acad_rec_' + yo;
+    if (localStorage.getItem(k) === pstHoy()) return;
+    const cfg = acadCfgNorm(await supaConfigGetSeguro(ACAD_CFG_KEY)); if (!cfg.avisar || !cfg.recordar) return;
+    await acadCargar(); if (_acad.err) return; _acad.cfg = cfg;
+    await acadAvisarPersona(yo); localStorage.setItem(k, pstHoy());
+  } catch (e) { console.warn('Recordatorios de la Academia:', e.message); }
+}
+async function acadAvisarUno(email) {
+  if (!(acadGestion() || (acadEsCoord() && acadVeA(email)))) return;
+  if (!_acad.cfg.avisar) { alert('Los avisos están apagados (modo prueba). Activalos en Configuración para poder avisar.'); return; }
+  try { const n = await acadAvisarPersona(email); oooCfgEstado(n ? `✓ Se avisó a ${acadPerfil(email).nombre}` : 'Ya estaba avisado de todo lo pendiente (esta semana)', 'ok'); } catch (e) { oooCfgEstado('✕ ' + e.message, 'error'); }
+}
+async function acadAvisarTodos() {
+  if (!(acadGestion() || acadEsCoord())) return;
+  if (!_acad.cfg.avisar) { alert('Los avisos están apagados (modo prueba). Activalos en Configuración para poder avisar.'); return; }
+  const lista = acadVisibles().filter(p => p.email !== acadMiEmail() && acadParaAtender(p.email).length); if (!lista.length) { alert('No hay nadie con capacitaciones para atender.'); return; }
+  if (!confirm(`Se va a avisar por campanita a ${lista.length} persona(s) con capacitaciones por vencer, vencidas o atrasadas. A quien ya avisaste de lo mismo esta semana no se le repite. ¿Seguir?`)) return;
+  let n = 0, err = ''; try { await acadAvisosCargar(acadGestion() ? null : acadAlcance()); for (const p of lista) { if (await acadAvisarPersona(p.email, true)) n++; } } catch (e) { err = e.message; }
+  oooCfgEstado(err ? '✕ ' + err : `✓ Se avisó a ${n} persona(s)${n < lista.length ? ' (el resto ya estaba avisado)' : ''}`, err ? 'error' : 'ok');
+}
+function acadAtencionHtml() {
+  const l = acadVisibles().map(p => ({ p, it: acadParaAtender(p.email) })).filter(x => x.it.length); const g = acadGestion() || acadEsCoord();
+  return `<div class="card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><div class="card-label" style="margin:0">Para atender (${l.length} persona${l.length === 1 ? '' : 's'})</div><span class="hint" style="margin:0">Obligatorias vencidas, por vencer en ${acadDiasAviso()} días o con plazo vencido</span>${g && l.length ? `<button class="btn btn-secondary btn-sm" style="margin-left:auto" onclick="acadAvisarTodos()">Avisar a todos</button>` : ''}</div>
+    ${l.length ? `<div style="overflow:auto;max-height:36vh;margin-top:6px">${l.map(({ p, it }) => `<div style="border-top:1px solid var(--border);padding:6px 0;display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap"><div style="min-width:0;flex:1 1 280px;font-size:13px"><a href="#" onclick="acadPersonaVer('${esc(p.email)}');return false"><b>${esc(p.nombre)}</b></a> <span class="hint" style="display:inline">${esc(p.sector || '')}</span>${it.map(i => `<div style="color:${i.tipo === 'vencida' || i.tipo === 'atrasada' ? '#b3261e' : 'inherit'}">• ${esc(i.cap.titulo)}: ${esc(acadAtenderTxt(i))}</div>`).join('')}</div>${g && p.email !== acadMiEmail() ? `<button class="btn btn-secondary btn-sm" style="align-self:flex-start" onclick="acadAvisarUno('${esc(p.email)}')">Avisar</button>` : ''}</div>`).join('')}</div>` : '<p class="hint" style="margin:8px 0 0">Nadie tiene nada por atender. ✓</p>'}</div>`;
+}
+
+// ── Pedidos de capacitación ──
+const acadPedidoDe = id => _acadPed.find(x => x.id === id);
+const acadCoordsDe = email => _pstPerf.filter(p => p.coordinador && p.email !== email && p.sector && p.sector === acadPerfil(email).sector);
+const acadPedPendientes = () => _acadPed.filter(x => acadPedidoPuedeResolver(x));
+function acadPedidoPuedeResolver(x) {
+  if (x.estado === 'pend_rrhh') return acadGestion();
+  if (x.estado === 'pend_coord') return acadGestion() || (acadEsCoord() && x.persona !== acadMiEmail() && acadPerfil(x.persona).sector === currentSector);
+  return false;
+}
+async function acadPedidosCargar() { try { _acadPed = await acadLeer('pedidos', acadAlcance()); } catch (e) { _acadPed = []; _acad.err = _acad.err || e.message; } }
+const acadPedChip = e => { const x = ACAD_PEDIDO_ESTADOS[e] || [e, '#eef1f4', '#445']; return `<span style="display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:${x[1]};color:${x[2]}">${esc(x[0])}</span>`; };
+function acadPedidoTitulo(x) { const c = x.capId && acadCap(x.capId); return c ? c.titulo : (x.titulo || '(sin título)'); }
+function acadPedidoFilaHtml(x) {
+  const yo = acadMiEmail(), puede = acadPedidoPuedeResolver(x), mio = x.persona === yo, hist = (x.historial || []).map(h => `${pstFechaTxt(h.fecha)} ${acadPerfil(h.por).nombre}: ${h.accion}${h.comentario ? ' (' + h.comentario + ')' : ''}`);
+  return `<div style="border-top:1px solid var(--border);padding:8px 0"><div style="display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap"><div style="min-width:0;flex:1 1 280px"><b style="font-size:14px">${esc(acadPedidoTitulo(x))}</b> ${acadPedChip(x.estado)}${x.capId ? '' : ' <span class="hint" style="display:inline">capacitación nueva</span>'}
+    <div class="hint" style="margin:2px 0 0">${mio ? '' : esc(acadPerfil(x.persona).nombre) + ' · '}pedido el ${esc(pstFechaTxt(String(x.creado || '').slice(0, 10)))}${x.fecha_deseada ? ' · para ' + esc(pstFechaTxt(x.fecha_deseada)) : ''}${x.costo ? ' · ' + esc(x.costo) : ''}</div>
+    ${x.motivo ? `<div style="font-size:13px;margin-top:3px">${esc(x.motivo)}</div>` : ''}${x.descripcion && !x.capId ? `<div style="font-size:13px;margin-top:3px" class="hint">${esc(x.descripcion)}</div>` : ''}${hist.length ? `<div class="hint" style="margin:3px 0 0;font-size:11.5px">${hist.map(esc).join('<br>')}</div>` : ''}</div>
+    <div style="display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap">${puede ? (x.estado === 'pend_coord' && !acadGestion() ? `<button class="btn btn-green btn-sm" onclick="acadPedResolver('${x.id}','visto')">Dar visto bueno</button>` : `<button class="btn btn-green btn-sm" onclick="acadPedResolver('${x.id}','aprobar')">Aprobar</button>`) + `<button class="btn btn-secondary btn-sm" onclick="acadPedResolver('${x.id}','rechazar')">Rechazar</button>` : ''}${mio && ['pend_coord', 'pend_rrhh'].includes(x.estado) ? `<button class="btn btn-secondary btn-sm" onclick="acadPedResolver('${x.id}','cancelar')">Cancelar</button>` : ''}${x.estado === 'aprobado' && !x.capId && acadGestion() ? `<button class="btn btn-secondary btn-sm" onclick="acadPedCrearCap('${x.id}')">Crear la capacitación</button>` : ''}</div></div></div>`;
+}
+function acadPedidosHtml() {
+  const yo = acadMiEmail(), mios = _acadPed.filter(x => x.persona === yo).sort((a, b) => String(b.creado).localeCompare(String(a.creado))), pend = acadPedPendientes().filter(x => x.persona !== yo || acadGestion());
+  const resto = _acadPed.filter(x => x.persona !== yo && !pend.includes(x)).sort((a, b) => String(b.creado).localeCompare(String(a.creado)));
+  return `<div class="card" style="margin:0"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><div class="card-label" style="margin:0">Pedidos de capacitación</div><button class="btn btn-primary btn-sm" style="margin-left:auto" onclick="acadPedidoNuevo()">+ Pedir una capacitación</button></div>
+    <p class="hint" style="margin:6px 0 0">Pedí una capacitación del catálogo o proponé una nueva. ${acadCoordsDe(yo).length ? 'Primero la ve tu coordinador y después RR.HH.' : 'La aprueba RR.HH.'} Cuando se aprueba, queda asignada en tu formación.</p></div>
+    ${pend.length ? `<div class="card"><div class="card-label">Para resolver (${pend.length})</div>${pend.map(acadPedidoFilaHtml).join('')}</div>` : ''}
+    <div class="card"><div class="card-label">Mis pedidos (${mios.length})</div>${mios.length ? mios.map(acadPedidoFilaHtml).join('') : '<p class="hint" style="margin:0">No hiciste ningún pedido.</p>'}</div>
+    ${resto.length ? `<div class="card"><div class="card-label">${acadGestion() ? 'Todos los demás' : 'De tu sector'} (${resto.length})</div>${resto.slice(0, 80).map(acadPedidoFilaHtml).join('')}</div>` : ''}`;
+}
+function acadPedidoNuevo() { _acadVista = 'pedidos'; _acadPF = { capId: '', titulo: '', descripcion: '', motivo: '', fecha: '', costo: '', msg: '', ocupado: false }; _acadF = { pedido: true }; acadRender(); const e = document.getElementById('acad-form'); if (e && e.scrollIntoView) e.scrollIntoView({ block: 'start' }); }
+function acadPFSet(k, v) { if (!_acadPF) return; _acadPF[k] = v; if (k === 'capId') acadFormPintar(); }
+function acadPedidoCerrar() { _acadPF = null; _acadF = null; acadFormPintar(); }
+function acadPedidoFormHtml() {
+  const f = _acadPF; if (!f) return ''; const yo = acadMiEmail(), inp = 'width:100%;font-size:13px', ya = new Set(acadRequisitos(yo).map(x => x.cap.id));
+  const caps = _acad.caps.filter(c => c.estado === 'publicada' && !ya.has(c.id)).sort((a, b) => String(a.titulo).localeCompare(String(b.titulo), 'es'));
+  return `<div class="card" style="border:1px solid var(--accent, #2a6df4)"><div style="display:flex;justify-content:space-between"><div class="card-label" style="margin:0">Pedir una capacitación</div><button class="btn btn-secondary btn-sm" onclick="acadPedidoCerrar()">Cerrar</button></div>
+    <label style="font-size:12px;display:block;margin-top:8px">¿Cuál?<select style="${inp}" onchange="acadPFSet('capId',this.value)"><option value="">Otra: no está en el catálogo</option>${caps.map(c => `<option value="${c.id}" ${f.capId === c.id ? 'selected' : ''}>${esc(c.titulo)}${c.categoria ? ' — ' + esc(c.categoria) : ''}</option>`).join('')}</select></label>
+    ${f.capId ? '' : `<label style="font-size:12px;display:block;margin-top:6px">¿Qué querés aprender? (título)<input type="text" value="${esc(f.titulo)}" style="${inp}" onchange="acadPFSet('titulo',this.value)" /></label><label style="font-size:12px;display:block;margin-top:6px">Detalle (tema, curso, proveedor, link)<textarea rows="2" style="${inp}" onchange="acadPFSet('descripcion',this.value)">${esc(f.descripcion)}</textarea></label>`}
+    <label style="font-size:12px;display:block;margin-top:6px">¿Para qué la necesitás? (cómo ayuda a tu trabajo)<textarea rows="2" style="${inp}" onchange="acadPFSet('motivo',this.value)">${esc(f.motivo)}</textarea></label>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px"><label style="font-size:12px;flex:1 1 150px">Para cuándo (opcional)<input type="date" value="${esc(f.fecha)}" style="${inp}" onchange="acadPFSet('fecha',this.value)" /></label><label style="font-size:12px;flex:2 1 220px">Costo o duración estimada (opcional)<input type="text" value="${esc(f.costo)}" style="${inp}" onchange="acadPFSet('costo',this.value)" /></label></div>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:10px"><button class="btn btn-primary" onclick="acadPedidoEnviar()" ${f.ocupado ? 'disabled' : ''}>Enviar el pedido</button><span class="hint" style="margin:0;color:${/^✕/.test(f.msg) ? '#b3261e' : 'inherit'}">${esc(f.msg)}</span></div></div>`;
+}
+async function acadPedidoEnviar() {
+  const f = _acadPF; if (!f || f.ocupado) return; const yo = acadMiEmail(), cap = f.capId ? acadCap(f.capId) : null;
+  const msg = t => { f.msg = t; acadFormPintar(); };
+  if (!cap && String(f.titulo).trim().length < 4) return msg('✕ Escribí qué capacitación querés pedir.');
+  if (String(f.motivo).trim().length < 5) return msg('✕ Contá para qué la necesitás: ayuda a decidir.');
+  if (cap && _acadPed.some(x => x.persona === yo && x.capId === cap.id && ['pend_coord', 'pend_rrhh'].includes(x.estado))) return msg('✕ Ya pediste esa capacitación y está en trámite.');
+  const coords = acadCoordsDe(yo), estado = coords.length ? 'pend_coord' : 'pend_rrhh';
+  const item = { persona: yo, ref: cap ? cap.id : '', capId: cap ? cap.id : '', titulo: cap ? cap.titulo : String(f.titulo).trim(), descripcion: cap ? '' : String(f.descripcion).trim(), motivo: String(f.motivo).trim(), fecha_deseada: f.fecha || '', costo: String(f.costo).trim(), estado, historial: [{ fecha: pstHoy(), por: yo, accion: 'Hizo el pedido' }] };
+  f.ocupado = true; msg('Enviando…');
+  try {
+    await acadGuardar('pedidos', item); _acadPed.push(item); _acadPF = null; _acadF = null; acadRender();
+    oooCfgEstado('✓ Pedido enviado', 'ok'); await acadAvisarPedido(item);
+  } catch (e) { f.ocupado = false; msg('✕ No se pudo enviar: ' + e.message); }
+}
+// Avisa a quien le toca resolver (coordinadores del sector o RR.HH.)
+async function acadAvisarPedido(x) {
+  if (!_acad.cfg.avisar) return;
+  const quien = x.estado === 'pend_coord' ? acadCoordsDe(x.persona) : (() => { const g = _pstPerf.filter(p => p.sector === 'RRHH'); return g.filter(p => p.coordinador).length ? g.filter(p => p.coordinador) : g; })();
+  for (const p of quien) if (p.email !== acadMiEmail()) await notifCreate(p.id, 'Pedido de capacitación', `${acadPerfil(x.persona).nombre} pidió "${acadPedidoTitulo(x)}".`, 'academia');
+}
+async function acadPedResolver(id, accion) {
+  const x = acadPedidoDe(id); if (!x) return; const yo = acadMiEmail(); let comentario = '';
+  if (accion === 'cancelar') { if (x.persona !== yo || !['pend_coord', 'pend_rrhh'].includes(x.estado) || !confirm('¿Cancelar este pedido?')) return; }
+  else if (!acadPedidoPuedeResolver(x) || (accion === 'aprobar' && !acadGestion()) || (accion === 'visto' && x.estado !== 'pend_coord')) return;
+  if (accion === 'rechazar') { comentario = (prompt('¿Por qué se rechaza? (lo ve la persona)') || '').trim(); if (!comentario) return; }
+  let plazo = '', carac = 'sugerida';
+  if (accion === 'aprobar' && x.capId) { plazo = prompt('¿Plazo para hacerla, en días? (vacío = sin plazo)', '60'); if (plazo === null) return; plazo = Number(plazo) > 0 ? Math.round(Number(plazo)) : ''; }
+  const antes = JSON.stringify(x), nuevo = { visto: 'pend_rrhh', aprobar: 'aprobado', rechazar: 'rechazado', cancelar: 'cancelado' }[accion]; if (!nuevo) return;
+  x.estado = nuevo; x.historial = (x.historial || []).concat([{ fecha: pstHoy(), por: yo, accion: { visto: 'Dio el visto bueno', aprobar: 'Aprobó', rechazar: 'Rechazó', cancelar: 'Canceló' }[accion], comentario }]);
+  try {
+    await acadGuardar('pedidos', x);
+    if (accion === 'aprobar' && x.capId && !acadRequisitos(x.persona).some(r => r.cap.id === x.capId)) { const m = { capId: x.capId, destino: { tipo: 'persona', valor: x.persona }, caracter: carac, plazo_dias: plazo, motivo: 'Pedido aprobado' }; await acadGuardar('matriz', m); _acad.matriz.push(m); }
+    const p = acadPerfil(x.persona);
+    if (_acad.cfg.avisar && p.id && x.persona !== yo && accion !== 'cancelar') {
+      if (accion === 'visto') await acadAvisarPedido(x);
+      else await notifCreate(p.id, accion === 'aprobar' ? 'Pedido de capacitación aprobado' : 'Pedido de capacitación rechazado', accion === 'aprobar' ? `Se aprobó "${acadPedidoTitulo(x)}"${x.capId ? ': ya está en tu formación.' : '.'}` : `No se aprobó "${acadPedidoTitulo(x)}": ${comentario}`, 'academia');
+      if (accion === 'visto') await notifCreate(p.id, 'Pedido de capacitación', `Tu coordinador dio el visto bueno a "${acadPedidoTitulo(x)}". Ahora lo ve RR.HH.`, 'academia');
+    }
+    acadPintar();
+  } catch (e) { const o = JSON.parse(antes); Object.keys(x).forEach(k => delete x[k]); Object.assign(x, o); oooCfgEstado('✕ No se guardó. ' + e.message, 'error'); acadPintar(); }
+}
+async function acadPedCrearCap(id) {
+  const x = acadPedidoDe(id); if (!x || !acadGestion() || x.capId || x.estado !== 'aprobado') return;
+  try {
+    const codigos = _acad.caps.map(c => Number(String(c.codigo || '').replace(/\D/g, '')) || 0), cap = { codigo: 'CAP-' + String(Math.max(0, ...codigos) + 1).padStart(3, '0'), titulo: x.titulo, categoria: '', modalidad: 'otra', descripcion: x.descripcion || x.motivo || '', responsable: '', duracion_h: '', vigencia_meses: '', recurso_url: '', certificado_requerido: false, estado: 'borrador' };
+    await acadGuardar('capacitaciones', cap); _acad.caps.push(cap);
+    x.capId = cap.id; x.ref = cap.id; x.historial = (x.historial || []).concat([{ fecha: pstHoy(), por: acadMiEmail(), accion: 'Creó la capacitación ' + cap.codigo + ' (borrador)' }]); await acadGuardar('pedidos', x);
+    const m = { capId: cap.id, destino: { tipo: 'persona', valor: x.persona }, caracter: 'sugerida', plazo_dias: '', motivo: 'Pedido aprobado' }; await acadGuardar('matriz', m); _acad.matriz.push(m);
+    oooCfgEstado('✓ Capacitación creada en borrador: completala y publicala desde el Catálogo', 'ok'); acadAbrirCap(cap.id);
+  } catch (e) { oooCfgEstado('✕ ' + e.message, 'error'); }
+}
+async function acadCfgNum(k, v) { const antes = _acad.cfg[k]; _acad.cfg[k] = Math.max(0, Math.floor(Number(v) || 0)); try { await acadCfgGuardar(); oooCfgEstado('✓ Guardado', 'ok'); } catch (e) { _acad.cfg[k] = antes; oooCfgEstado('✕ ' + e.message, 'error'); } acadPintar(); }
+async function acadCfgRecordar(v) { const antes = _acad.cfg.recordar; _acad.cfg.recordar = !!v; try { await acadCfgGuardar(); oooCfgEstado('✓ Guardado', 'ok'); } catch (e) { _acad.cfg.recordar = antes; oooCfgEstado('✕ ' + e.message, 'error'); acadRender(); } }
+function acadCfgExtraHtml() {
+  const inp = 'width:90px;font-size:13px';
+  return `<div class="card"><div class="card-label">Recordatorios y horas</div>
+    <div style="display:flex;gap:14px;flex-wrap:wrap"><label style="font-size:12px">Avisar con cuántos días de anticipación<input type="number" min="1" value="${acadDiasAviso()}" style="${inp}" onchange="acadCfgNum('diasAviso',this.value)" /></label><label style="font-size:12px">Horas de capacitación por persona al año (0 = sin meta)<input type="number" min="0" value="${Number(_acad.cfg.horasAnuales) || 0}" style="${inp}" onchange="acadCfgNum('horasAnuales',this.value)" /></label></div>
+    <label style="font-size:13px;display:flex;gap:6px;align-items:center;margin-top:10px"><input type="checkbox" ${_acad.cfg.recordar ? 'checked' : ''} onchange="acadCfgRecordar(this.checked)" /> Recordarle a cada persona, al entrar a MAIA, lo que tiene por vencer o vencido (una campanita por semana; funciona solo si los avisos están activados)</label></div>`;
 }
 
 // ── Cfg Fuera de oficina (RR.HH. y administración) ──
