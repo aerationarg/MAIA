@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.10";
+  const APP_VERSION = "v.0";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -14209,12 +14209,47 @@ async function procesosServiciosDetectarTodos(silencioso) {
   st.serviciosOcupado = false; if (s && _procesosPop === s) s.trabajando = '';
   if (procesosCurrentProyecto) { renderProcesosStepContent(); if (_procesosPop) procesosPopDibujar(); }
 }
+// ── Sugerencias de equipos compartidos (el mismo equipo en 2 o más unidades) ──
+// Qué conviene proponer compartir. Los soplantes se agrupan solos; esto se propone y lo decide el diseñador.
+const PROC_COMPARTIR_REGLAS = [
+  { clase: 'dosificacion', re: /^dosificadora/, motivo: 'una sola dosificadora y un solo tanque del producto' },
+  { clase: 'bombeo', re: /lodo|purga|deshidrat/, motivo: 'un solo grupo de bombas de lodo' },
+];
+function procesosServiciosSugerencias(p) {
+  const dd = (p && p.diseno_data) || {}, ign = new Set(dd.serviciosIgnorados || []), out = {};
+  procesosUnidadesTren(p).forEach(n => procesosEquiposDe((dd.hojas || {})[n]).forEach(e => {
+    if (e.situacion !== 'propio' || e.origen !== 'planilla' || e.editado) return;
+    const nom = procesosNormTxt(e.nombre), r = PROC_COMPARTIR_REGLAS.find(x => x.clase === e.clase && x.re.test(nom)); if (!r) return;
+    const clave = e.clase + '|' + nom, s = out[clave] || (out[clave] = { clave, clase: e.clase, nombre: e.nombre, motivo: r.motivo, unidades: [] });
+    if (!s.unidades.includes(n)) s.unidades.push(n);
+  }));
+  return Object.values(out).filter(x => x.unidades.length >= 2 && !ign.has(x.clave));
+}
+async function procesosSugerenciaAplicar(clave) {
+  const p = procesosCurrentProyecto, st = procesosStep2State, sug = procesosServiciosSugerencias(p).find(x => x.clave === clave); if (!sug) return;
+  const lista = procesosServicios(p).slice(), nom = sug.nombre + ' (compartida)'; let g = lista.find(x => x.clase === sug.clase && procesosNormTxt(x.nombre) === procesosNormTxt(nom));
+  if (!g) { g = procesosServicioNuevoObj(sug.clase, nom, lista); lista.push(g); await procesosServiciosGuardar(lista, p); }
+  const mismo = e => e.situacion === 'propio' && e.origen === 'planilla' && !e.editado && e.clase === sug.clase && procesosNormTxt(e.nombre) === procesosNormTxt(sug.nombre);
+  for (const n of sug.unidades) await procesosUnidadGuardar(n, h => { h.equipos = procesosEquiposDe(h).map(e => mismo(e) ? Object.assign({}, e, { situacion: 'compartido', servicioId: g.id }) : e); h.equiposConfirmados = false; });
+  st.serviciosAbierto = true; if (procesosCurrentProyecto) { renderProcesosStepContent(); if (_procesosPop) procesosPopDibujar(); }
+}
+async function procesosSugerenciaDescartar(clave) {
+  const p = procesosCurrentProyecto; if (!p) return;
+  await procesosSaveProyecto({ diseno_data: Object.assign({}, p.diseno_data, { serviciosIgnorados: [...new Set([...((p.diseno_data || {}).serviciosIgnorados || []), clave])] }) }, p);
+  renderProcesosStepContent(); if (_procesosPop) procesosPopDibujar();
+}
+function procesosServiciosSugerenciasHtml(p) {
+  let l = []; try { l = procesosServiciosSugerencias(p); } catch (e) { return ''; }
+  if (!l.length) return '';
+  return `<div style="border:1px dashed var(--border);border-radius:8px;padding:8px 10px;margin-top:8px"><div style="font-weight:600;font-size:12.5px">💡 Se podrían compartir</div>${l.map(x => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px;margin-top:6px"><span style="flex:1;min-width:220px"><b>${esc(x.nombre)}</b> está en ${x.unidades.map(esc).join(' y ')}: ${esc(x.motivo)}.</span><button class="btn btn-secondary btn-sm" style="width:auto" onclick="event.stopPropagation();procesosSugerenciaAplicar('${procesosSq(x.clave)}')">Agrupar</button><button class="btn btn-secondary btn-sm" style="width:auto" onclick="event.stopPropagation();procesosSugerenciaDescartar('${procesosSq(x.clave)}')">Dejar separados</button></div>`).join('')}</div>`;
+}
 function procesosGuiaServiciosHtml(p) {
   const st = procesosStep2State, lista = procesosServicios(p); let calc = [];
   try { calc = lista.map(s => ({ s, r: procesosServicioCalcular(p, s) })).filter(x => x.r.consumos.length); } catch (e) { calc = []; }
   const um = r => r.um, pres = (s, r) => r.presion != null ? ` a ${procesosGuiaNum(r.presion)} ${s.clase === 'aire' ? 'mbar' : 'mca'}` : '';
   return `<div style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-top:10px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b style="flex:1;min-width:180px">🔗 Equipos compartidos (${calc.length})</b><button class="btn btn-secondary btn-sm" style="width:auto" ${st.serviciosOcupado ? 'disabled' : ''} onclick="procesosServiciosDetectarTodos()">Detectar y agrupar (sin IA)</button>${calc.length ? `<button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosPopCerrar();procesosStep2State.serviciosAbierto=true;renderProcesosStepContent();setTimeout(()=>{const e=document.getElementById('ps2-servicios');if(e)e.scrollIntoView({behavior:'smooth'})},80)">Ver el detalle</button>` : ''}</div>
     ${calc.length ? calc.map(({ s, r }) => `<div style="font-size:12.5px;margin-top:6px"><b>${esc(s.nombre)}</b>: alimenta ${esc([...new Set(r.consumos.map(c => c.unidad))].join(', '))}${r.q > 0 ? ` · <b>${esc(procesosGuiaNum(r.q))} ${um(r)}</b>${esc(pres(s, r))}${r.comprar > 0 ? ` · ${r.comprar} equipos (${r.n} + ${r.r} de reserva)` : ''}` : ''}</div>`).join('') : '<p class="hint" style="margin:6px 0 0">Ningún equipo se comparte todavía. "Detectar" busca en cada unidad lo que la planilla pide (soplantes, bombas, dosificadoras) y junta los soplantes en un solo grupo, así se suma el aire de todas las unidades que lo usan. Después lo podés cambiar.</p>'}
+    ${procesosServiciosSugerenciasHtml(p)}
     ${st.serviciosMsg ? `<p class="hint" style="margin:6px 0 0;color:${/^✕/.test(st.serviciosMsg) ? 'var(--red)' : 'inherit'}">${esc(st.serviciosMsg)}</p>` : ''}</div>`;
 }
 // "Requerimiento de aire" (planilla vieja) tiene que ir después de todo lo que usa aire, no antes del digestor
@@ -14281,7 +14316,7 @@ function procesosPlanCalculoHtml(p) {
   return `<div class="card" style="margin:12px 0;font-size:13px"><div class="card-label">Cómo se van a calcular</div>
     <div>${orden.map((n, i) => `${i + 1}. ${esc(n)}`).join(' → ')}</div>
     ${varias.length ? `<div class="hint" style="margin:6px 0 0">Van después las que toman datos de más de una hoja: ${varias.map(n => `<b>${esc(n)}</b> (de ${[...deps[n]].map(esc).join(' y ')})`).join('; ')}.</div>` : ''}
-    ${srv ? `<div style="margin-top:6px">${srv}</div>` : ''}</div>`;
+    ${srv ? `<div style="margin-top:6px">${srv}</div>` : ''}${procesosServiciosSugerenciasHtml(p)}</div>`;
 }
 function procesosPlanTrenPropuestoHtml(grupos) {
   let orden = [], deps = {};
@@ -14403,6 +14438,7 @@ function procesosServiciosCardHtml(p) {
   return `<div class="card" id="ps2-servicios" style="margin:10px 0"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;cursor:pointer" onclick="procesosStep2State.serviciosAbierto=${!abierto};renderProcesosStepContent()"><div class="card-label" style="margin:0">${abierto ? '▾' : '▸'} 🔗 Equipos compartidos (${lista.length} grupo${lista.length === 1 ? '' : 's'})</div>${lista.length ? '' : `<button class="btn btn-secondary btn-sm" style="width:auto" onclick="event.stopPropagation();procesosServiciosDetectarTodos()">Detectar y agrupar (sin IA)</button>`}${cambiados ? `<span style="color:var(--red);font-weight:600;font-size:12.5px">⚠ ${cambiados} cambió(aron)</span>` : ''}</div>
     ${abierto ? `<p class="hint" style="margin:6px 0 0">Cada grupo es una máquina (o un conjunto en paralelo) que atiende a varias unidades o servicios. Se suma lo que funciona a la vez y se toma el mayor de lo que alterna; la presión o altura es la más exigente y la reserva se cuenta una sola vez. Se actualiza solo cuando cambian las unidades.</p>
       ${calc.map(tarjeta).join('')}
+      ${procesosServiciosSugerenciasHtml(p)}
       ${sinDefinir.length ? `<div class="hint" style="margin-top:8px">Unidades con equipos sin confirmar: ${sinDefinir.map(esc).join(', ')}.</div>` : ''}
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><span class="hint" style="margin:0;align-self:center">Nuevo grupo:</span>${Object.entries(PROC_CLASES).map(([k, t]) => `<button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosServicioAgregar('${k}')">+ ${t}</button>`).join('')}</div>` : ''}</div>`;
 }
