@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.3";
+  const APP_VERSION = "v.4";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -10421,6 +10421,7 @@ function renderProcesosStepContent() {
     if (step === 3 || step === 4) procesosP2AsegurarListo(p);
     if (step === 3) {
       procesosCatAsegurar(p);
+      procesosP3AutoArrancar(p);
       procesosStep3DiagramaRender();
       if (!_procesosEquiposPlantillaCache) procesosEquiposPlantillaCargar().then(() => { if (procesosCurrentProyecto === p) renderProcesosStepContent(); });
     }
@@ -13060,9 +13061,9 @@ const procesosPopTd = 'padding:6px;border-top:1px solid var(--border);vertical-a
 function procesosPopDibujar() {
   const s = _procesosPop; if (!s) return;
   const p = procesosCurrentProyecto;
-  if (!p || p.id !== s.proyecto || Number(p._viewingStep || p.paso_actual) !== 2) { procesosPopCerrar(); return; }
+  if (!p || p.id !== s.proyecto || Number(p._viewingStep || p.paso_actual) !== (String(s.tipo).indexOf('p3') === 0 ? 3 : 2)) { procesosPopCerrar(); return; }
   let cont;
-  try { cont = s.tipo === 'unidad' ? procesosPopUnidad(p, s) : s.tipo === 'criterios' ? procesosPopCriterios(p, s) : s.tipo === 'como' ? procesosGuiaComo(p) : s.tipo === 'auto' ? procesosGuiaAutoCont() : s.tipo === 'sug' ? procesosGuiaSugerencias(p, s) : procesosGuiaResumen(p, s); }
+  try { cont = s.tipo === 'p3etapa' ? procesosP3PopEtapa(p, s) : s.tipo === 'p3resumen' ? procesosP3PopResumen(p, s) : s.tipo === 'unidad' ? procesosPopUnidad(p, s) : s.tipo === 'criterios' ? procesosPopCriterios(p, s) : s.tipo === 'como' ? procesosGuiaComo(p) : s.tipo === 'auto' ? procesosGuiaAutoCont() : s.tipo === 'sug' ? procesosGuiaSugerencias(p, s) : procesosGuiaResumen(p, s); }
   catch (e) { console.warn('No se pudo armar la ventana:', e); cont = null; }
   if (!cont) { procesosPopCerrar(); return; }
   let el = document.getElementById('ps2-pop');
@@ -13078,7 +13079,7 @@ function procesosPopDibujar() {
         <div class="ps2-pop-escribir"><textarea id="ps2-pop-texto" rows="3" placeholder="${esc(cont.placeholder)}" oninput="_procesosPop.borrador=this.value" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();procesosPopEnviar()}">${esc(s.borrador)}</textarea><button class="btn btn-primary btn-sm" style="width:auto" ${ocupado || s.bloqueado ? 'disabled' : ''} onclick="procesosPopEnviar()">Enviar</button></div></div>`;
   el.innerHTML = `<div class="ps2-pop" role="dialog" aria-modal="true" aria-label="${esc(cont.titulo)}">
     <div class="ps2-pop-cab"><div style="flex:1;min-width:0"><div style="font-weight:700;font-size:15px">${esc(cont.titulo)}</div><div class="hint" style="margin:0">${esc(cont.subtitulo || '')}</div></div><button class="btn btn-secondary btn-sm${s.bloqueado ? ' ps2-tarde' : ''}" style="width:auto" onclick="procesosPopCerrar()" title="Cerrar (no se pierde nada)">✕ Cerrar</button></div>
-    ${procesosGuiaPasosHtml(p, s)}
+    ${String(s.tipo).indexOf('p3') === 0 ? procesosP3PasosHtml(p, s) : procesosGuiaPasosHtml(p, s)}
     <div class="ps2-pop-cuerpo${cont.sinChat ? ' ps2-pop-solo' : ''}">
       <div class="ps2-pop-izq">${cont.trabajando ? procesosGuiaEsperaHtml(cont.trabajando) : (cont.sinChat && s.error ? `<p class="hint" style="color:var(--red)">${esc(s.error)}</p>` : '') + cont.izquierda}</div>
       ${chat}
@@ -13097,12 +13098,16 @@ async function procesosPopEnviar(textoFijo) {
   const s = _procesosPop; if (!s || s.ocupado) return;
   const texto = String(textoFijo != null ? textoFijo : s.borrador).trim(); if (!texto) return;
   if (s.tipo === 'unidad' && _procesosStep2ChatEnviando[s.nombre]) return;
+  if (s.tipo === 'p3etapa' && _procesosStep3ChatEnviando[s.nombre]) return;
   s.error = ''; if (textoFijo == null) s.borrador = ''; s.ocupado = true; procesosPopDibujar();
   let ok = false, falla = '';
   try {
     if (s.tipo === 'unidad') {
       ok = await procesosStep2ChatSend(s.nombre, null, false, { texto });
       if (!ok) { const el = document.getElementById('procesos-step2-chat-status'); falla = (el && el.textContent.trim()) || '✕ No se pudo mandar el mensaje.'; }
+    } else if (s.tipo === 'p3etapa') {
+      ok = await procesosStep3ChatSend(s.nombre, texto);
+      if (!ok) { const el = document.getElementById('procesos-step3-chat-status'); falla = (el && el.textContent.trim().replace(/^⏳\s*/, '')) || '✕ No se pudo mandar el mensaje.'; }
     } else { await procesosCriteriosChat(texto); ok = true; }
   } catch (e) { falla = '✕ ' + e.message; }
   if (_procesosPop !== s) return;   // se cerró mientras pensaba
@@ -20280,7 +20285,7 @@ async function procesosP2Agregar(p, items) {
   if (!items.length) return;
   await procesosP3Mutar(p, items[0].etapa, (_e, get) => items.forEach(it => {
     const e = get(it.etapa); if (e.equipos.some(q => q.p2 && q.p2.clave === it.clave)) return;
-    e.equipos = e.equipos.concat([procesosP2Fila(it)]); e.confirmada = false; e.descartadosP2 = (e.descartadosP2 || []).filter(c => c !== it.clave);
+    e.equipos = e.equipos.concat([procesosP2Fila(it)]); e.confirmada = false; e.descartadosP2 = (e.descartadosP2 || []).filter(c => c !== it.clave); e.traidosP2 = (e.traidosP2 || []).filter(c => c !== it.clave).concat([it.clave]);
   }));
 }
 async function procesosP2Traer(etapa, clave) {
@@ -20814,6 +20819,137 @@ async function procesosGetResumenesReferencias() {
   } catch (e) { return ''; }
 }
 
+// ═══ Procesos IA · Paso 3: paso a paso, igual que el Paso 2 — cada etapa en su ventana (equipos + chat), después "cómo quedó" ═══
+// Lo del Paso 2 se trae solo (ya está confirmado allá); acá se completa lo que falta, etapa por etapa.
+function procesosP3EstadoEtapa(p, n, est) {
+  const e = procesosP3Etapa(p, n), x = est && est.porEtapa && est.porEtapa[n];
+  if (e.propuesta && e.propuesta.items.length) return ['📝', 'Propuesta para revisar'];
+  if (e.confirmada) return (x && x.pendientes) || procesosP3CambiosDiseno(p, n).length ? ['⚠', 'Hay cambios para revisar'] : ['✓', 'Guardada'];
+  if (e.equipos.length) return ['●', 'Con equipos, sin guardar'];
+  return ['○', 'Sin definir'];
+}
+// ¿Falta correr la IA en esta etapa? (sin equipos, o solo el borrador del Paso 2 sin completar)
+function procesosP3NecesitaIA(p, n, est) {
+  const e = procesosP3Etapa(p, n), x = est && est.porEtapa && est.porEtapa[n];
+  if (e.confirmada || (e.propuesta && e.propuesta.items.length) || e.completadoIA || e.iaHecha) return false;
+  if (!e.equipos.length) return true;
+  return !!(x && x.items.length) && e.equipos.every(q => q.p2);
+}
+// Lo del Paso 2 que todavía no está en las listas y se puede traer solo (no se pisan etapas guardadas ni con equipos cargados a mano: esas lo avisan)
+function procesosP3PorTraer(p, est) {
+  return Object.keys(est.porEtapa).flatMap(n => {
+    const e = procesosP3Etapa(p, n);
+    if (e.confirmada || e.equipos.some(q => !q.p2 && String(q.tipo || '').trim())) return [];
+    return est.porEtapa[n].nuevos.filter(it => !(e.traidosP2 || []).includes(it.clave));
+  });
+}
+function procesosP3AutoArrancar(p) {
+  const st = procesosStep3State; if (st.autoOcupado || !procesosStep3EtapasConfirmadas(p).length) return;
+  const est = procesosP2Estado(p);
+  if (est.hay && !est.listo && !_procesosP2Fallo[p.id]) return;   // se espera a que se lea la planilla (al terminar vuelve a dibujar)
+  const lista = est.listo ? procesosP3PorTraer(p, est) : [], abrir = !st.arranque;
+  if (!lista.length && !abrir) return;
+  st.autoOcupado = true; st.arranque = true;
+  setTimeout(async () => {
+    try { if (lista.length) { await procesosP2Agregar(p, lista); if (procesosCurrentProyecto === p) renderProcesosStepContent(); } }
+    catch (e) { console.warn('No se pudo traer lo del Paso 2:', e.message); }
+    finally { st.autoOcupado = false; }
+    if (procesosCurrentProyecto !== p || Number(p._viewingStep || p.paso_actual) !== 3 || _procesosPop) return;
+    if (abrir && !procesosStep3EtapasConfirmadas(p).some(n => procesosP3Etapa(p, n).confirmada)) procesosP3Guiar();   // la primera vez, arranca solo
+  }, 0);
+}
+function procesosP3Guiar() {
+  const p = procesosCurrentProyecto; if (!p) return;
+  const n = procesosStep3EtapasConfirmadas(p).find(x => !procesosP3Etapa(p, x).confirmada);
+  procesosP3Ir(n || 'resumen');
+}
+function procesosP3Ir(k) { if (k === 'resumen') procesosPopAbrir('p3resumen'); else procesosPopAbrir('p3etapa', k); }
+// Sigue con la próxima etapa sin guardar (después de la actual); si no queda ninguna, "cómo quedó"
+function procesosP3Seguir() {
+  const p = procesosCurrentProyecto, s = _procesosPop; if (!p || !s) return;
+  const et = procesosStep3EtapasConfirmadas(p), i = et.indexOf(s.nombre);
+  const sig = et.slice(i + 1).find(n => !procesosP3Etapa(p, n).confirmada);
+  procesosP3Ir(sig || 'resumen');
+}
+async function procesosP3PopGuardar() {
+  const s = _procesosPop, p = procesosCurrentProyecto; if (!s || !p) return;
+  await procesosStep3ConfirmarEtapa(s.nombre);
+  if (_procesosPop === s && procesosP3Etapa(p, s.nombre).confirmada) procesosP3Seguir();
+}
+function procesosP3PasosHtml(p, s) {
+  const et = procesosStep3EtapasConfirmadas(p), est = procesosP2Estado(p), dis = s.bloqueado ? 'disabled' : '';
+  const paso = (k, texto, actual, titulo, color) => `<button type="button" class="ps2-paso${actual ? ' actual' : ''}" ${dis} title="${esc(titulo || '')}" onclick="procesosP3Ir('${procesosP3Attr(k)}')"${color ? ` style="color:${color}"` : ''}>${esc(texto)}</button>`;
+  return `<div class="ps2-pop-pasos">${et.map((n, i) => { const ic = procesosP3EstadoEtapa(p, n, est); return paso(n, `${ic[0]} ${i + 1}. ${n}`, s.tipo === 'p3etapa' && s.nombre === n, ic[1], ic[0] === '⚠' ? 'var(--red)' : ''); }).join('')}${paso('resumen', '▦ Cómo quedó', s.tipo === 'p3resumen')}</div>`;
+}
+// Completa con IA una etapa dentro de su ventana (muestra que está pensando y deja el resultado como propuesta o aplicado, según el modo)
+async function procesosP3PopCompletar() {
+  const s = _procesosPop, p = procesosCurrentProyecto; if (!s || s.trabajando) return;
+  const nombre = s.nombre, e0 = procesosP3Etapa(p, nombre);
+  if (e0.equipos.length && !e0.equipos.every(q => q.p2) && !confirm(procesosModoConsulta(p) ? `Ya hay equipos cargados para "${nombre}". La IA va a proponer cambios: los vas a ver antes de aplicar. ¿Seguir?` : `Ya hay equipos cargados para "${nombre}". La IA va a rehacer la lista (se mantiene lo que cargaste o editaste a mano). ¿Seguir?`)) return;
+  s.trabajando = `La IA está completando los equipos de ${nombre}…`; s.error = ''; s.aviso = ''; procesosPopDibujar();
+  try {
+    await procesosEquiposPreparar(p);
+    const est = procesosP2Estado(p);
+    if (est.hay && !est.listo) throw new Error('No se pudo leer la planilla del Paso 2: probá de nuevo.');
+    delete _procesosStep3MatchInfo[nombre];
+    if (est.hay && est.porEtapa[nombre] && est.porEtapa[nombre].items.length) await procesosP3Completar(nombre); else await procesosStep3SugerirEquiposCore(nombre);
+    const nota = procesosStep3MatchNotaTxt(nombre); if (nota) s.aviso = 'Catálogos: ' + nota;
+  } catch (err) { s.error = '✕ No se pudo completar: ' + err.message; }
+  s.trabajando = ''; if (_procesosPop === s) { renderProcesosStepContent(); procesosPopDibujar(); }
+}
+// Completa todas las etapas que faltan (pantalla bloqueada con el avance) y muestra "cómo quedó" con el resultado
+async function procesosP3CompletarTodas() {
+  const p = procesosCurrentProyecto; if (!p) return;
+  procesosBloquear('La IA está completando los equipos de las etapas…');
+  let msg = '';
+  try { msg = await procesosStep3SugerirTodasCore(t => procesosBloquear(t)); }
+  catch (e) { msg = '✕ ' + e.message; }
+  procesosDesbloquear();
+  if (procesosCurrentProyecto !== p || msg == null) return;
+  procesosP3Ir('resumen'); if (_procesosPop) { _procesosPop.aviso = msg; procesosPopDibujar(); }
+}
+function procesosP3PopEtapa(p, s) {
+  const nombre = s.nombre, et = procesosStep3EtapasConfirmadas(p); if (!et.includes(nombre)) return null;
+  const e = procesosP3Etapa(p, nombre), est = procesosP2Estado(p), h = ((p.diseno_data || {}).hojas || {})[nombre] || {};
+  const valores = Object.entries(h.valoresConEtiqueta || {}).slice(0, 6), pm = procesosEquiposPlantillaDeEtapa(nombre);
+  const puedeIA = !s.trabajando && !e.confirmada && !(e.propuesta && e.propuesta.items.length) && !(e.completadoIA || e.iaHecha);
+  const delPaso2 = !!(est.listo && est.porEtapa[nombre] && est.porEtapa[nombre].items.length);
+  const izquierda = `<div hidden><div id="procesos-step3-status"></div><div id="procesos-step3-chat-status"></div><div id="procesos-step3-guardar-status"></div></div>
+    ${valores.length ? `<p class="hint" style="margin:0 0 8px">${valores.map(([k, v]) => `${esc(k)}: ${esc(String(v))}`).join(' · ')}</p>` : ''}
+    ${!pm && h.libre ? '<p class="hint" style="margin-bottom:8px">🆕 Unidad libre: no tiene plantilla de equipos, así que la IA propone con criterio propio, sin lista cerrada.</p>' : ''}
+    ${!pm && !h.libre ? `<p class="hint" style="margin-bottom:8px">⚠ No hay una etapa configurada en Cfg Procesos IA &gt; Plantilla de equipos por etapa que coincida con "${esc(nombre)}": agregala ahí para poder autocompletar y que la IA funcione en esta etapa.</p>` : ''}
+    ${s.aviso ? `<div class="hint" style="white-space:pre-wrap;margin:0 0 8px">${esc(s.aviso)}</div>` : ''}
+    ${procesosFaseEtapaHtml(p, nombre)}
+    ${procesosP3DisenoHtml(p, nombre)}
+    ${procesosP3DelPaso2Html(p, nombre, est)}
+    ${procesosP3PropuestaHtml(p, nombre)}
+    <label>Equipos</label>
+    ${procesosStep3EquiposTablaHtml(nombre)}
+    ${puedeIA ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px"><button class="btn btn-primary btn-sm" style="width:auto" onclick="procesosP3PopCompletar()">${delPaso2 ? '✦ Completar la lista con IA' : '✦ Sugerir equipos con IA'}</button><span class="hint" style="margin:0">${delPaso2 ? 'Completa datos, busca modelos, propone lo que falta y pregunta. No cambia las cantidades ni los caudales del Paso 2.' : 'Propone los equipos según los valores de diseño de la etapa.'}</span></div>` : ''}
+    <details style="margin-top:12px"><summary style="cursor:pointer;color:var(--blue);font-size:13px">⋯ Más: catálogos de esta etapa</summary>${procesosCatTarjetaHtml(p, nombre)}${procesosCatDatosHtml(p, nombre)}</details>`;
+  const sinSig = !et.slice(et.indexOf(nombre) + 1).some(n => !procesosP3Etapa(p, n).confirmada);
+  return { titulo: nombre, subtitulo: `Etapa ${et.indexOf(nombre) + 1} de ${et.length} · los equipos, abajo; pedile cambios a la IA en el chat.`, trabajando: s.trabajando || '', izquierda,
+    mensajes: (e.chat || []).slice(-14).map(m => ({ role: m.role, texto: m.content })), ocupado: !!_procesosStep3ChatEnviando[nombre],
+    chatVacio: 'Pedile que agregue, saque o ajuste equipos (ej. "agregá una bomba de reserva", "sacá el soplador y poné dos de menor capacidad").', placeholder: 'Pedí un cambio de equipos…',
+    pie: e.confirmada ? `<button class="btn btn-green" style="width:auto" onclick="procesosP3Seguir()">${sinSig ? 'Ver cómo quedó →' : 'Siguiente →'}</button>` : `<button class="btn btn-green" style="width:auto" ${e.equipos.length ? '' : 'disabled'} onclick="procesosP3PopGuardar()">✓ Guardar y seguir →</button><button class="btn btn-secondary" style="width:auto" onclick="procesosP3Seguir()">Dejar para después →</button>` };
+}
+function procesosP3PopResumen(p, s) {
+  const et = procesosStep3EtapasConfirmadas(p), est = procesosP2Estado(p), pend = procesosP3Pendientes(p, est);
+  const faltanIA = (est.listo || !est.hay) ? et.filter(n => procesosP3NecesitaIA(p, n, est)) : [];
+  const fila = (n, i) => {
+    const e = procesosP3Etapa(p, n), ic = procesosP3EstadoEtapa(p, n, est);
+    const lista = e.equipos.map(q => `<div style="font-size:12.5px">• ${esc(String(q.cantidad || 1))} × ${esc(q.tipo || '(sin nombre)')}${q.modelo ? ` — <span style="color:var(--text2)">${esc(q.modelo)}</span>` : ''}</div>`).join('') || '<div class="hint" style="margin:0">Sin equipos todavía.</div>';
+    return `<div style="border-top:1px solid var(--border);padding:8px 0"><div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap"><span><span title="${esc(ic[1])}">${ic[0]}</span> <b>${i + 1}. ${esc(n)}</b> <span class="hint" style="margin:0">${esc(ic[1])}</span>${procesosP3InsigniasHtml(p, n, est)}</span><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosP3Ir('${procesosP3Attr(n)}')">${e.confirmada ? 'Editar' : 'Definir'} →</button></div>${lista}</div>`;
+  };
+  const todas = et.every(n => procesosP3Etapa(p, n).confirmada);
+  const izquierda = `${s.aviso ? `<div class="card" style="margin:0 0 10px;white-space:pre-wrap;font-size:12.5px">${esc(s.aviso)}</div>` : ''}
+    ${et.map(fila).join('')}
+    ${pend.length ? `<p class="hint" style="margin-top:8px;color:#b8860b">⚠ Quedan cosas por revisar: ${pend.map(x => esc(x.n) + ' (' + esc(x.txt) + ')').join(' · ')}</p>` : ''}
+    ${faltanIA.length ? `<div style="margin-top:10px"><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosP3CompletarTodas()">✦ Completar con IA las ${faltanIA.length} etapa(s) sin completar</button></div>` : ''}`;
+  return { titulo: 'Cómo quedó el Paso 3', subtitulo: `${et.filter(n => procesosP3Etapa(p, n).confirmada).length} de ${et.length} etapas guardadas`, sinChat: true, izquierda,
+    pie: `<button class="btn btn-green" style="width:auto" onclick="procesosPopCerrar();procesosAvanzarPaso(4)">Continuar al Paso 4 →</button>${todas ? '' : '<span class="hint" style="margin:0">Podés continuar sin guardar todas, pero las que no estén guardadas no figuran con sus equipos en la propuesta.</span>'}` };
+}
+
 function procesosStep3Html(p) {
   procesosStep3ResetIfNeeded(p);
   const etapas = procesosStep3EtapasConfirmadas(p);
@@ -20827,31 +20963,37 @@ function procesosStep3Html(p) {
   }
   const ed = (p.equipos_data && p.equipos_data.etapas) || {};
   const todasConfirmadas = etapas.every(n => ed[n]?.confirmada);
-  const abierta = procesosStep3State.etapaAbierta;
   const est = procesosP2Estado(p), porRevisar = procesosP3Pendientes(p, est);
+  const faltanIA = est.listo || !est.hay ? etapas.filter(n => procesosP3NecesitaIA(p, n, est)) : [];
   const filaEtapa = nombre => {
     const e = ed[nombre] || {};
-    const safe = nombre.replace(/'/g, "\\'");
-    const cant = (e.equipos || []).length;
-    const esAbierta = abierta === nombre;
+    const cant = (e.equipos || []).length, ic = procesosP3EstadoEtapa(p, nombre, est);
     return `
     <div class="field-row" style="padding:8px 0">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-        <span style="font-size:13px;color:var(--text)"><b>${esc(nombre)}</b>${cant ? ` — ${cant} equipo${cant === 1 ? '' : 's'}` : ''}${e.confirmada ? ' <span style="color:var(--green)">✓ definida</span>' : ''}${procesosP3InsigniasHtml(p, nombre, est)}</span>
-        <button class="btn btn-secondary btn-sm" onclick="procesosStep3AbrirEtapa('${safe}')">${esAbierta ? 'Cerrar' : ((e.confirmada ? 'Editar' : 'Definir') + ' equipos →')}</button>
+        <span style="font-size:13px;color:var(--text)"><span title="${esc(ic[1])}">${ic[0]}</span> <b>${esc(nombre)}</b>${cant ? ` — ${cant} equipo${cant === 1 ? '' : 's'}` : ''}${procesosP3InsigniasHtml(p, nombre, est)}</span>
+        <button class="btn btn-secondary btn-sm" onclick="procesosP3Ir('${procesosP3Attr(nombre)}')">${e.confirmada ? 'Editar' : 'Definir'} equipos →</button>
       </div>
-      ${esAbierta ? procesosStep3EtapaPanelHtml(nombre) : ''}
     </div>`;
   };
+  const hechas = etapas.filter(n => ed[n]?.confirmada).length;
   return `
     <div class="card-label">Paso 3 — Definir etapas y equipos</div>
     ${procesosEscenariosBarraHtml(p)}
-    <p class="hint" style="margin:6px 0 10px">Para cada unidad/etapa definida en el Paso 2, definí los equipos necesarios (bombas, sopladores, tableros, etc.) — pedile a la IA que sugiera en base al diseño y a proyectos de referencia, o armalos a mano.</p>
+    <p class="hint" style="margin:6px 0 10px">Lo que definiste en el Paso 2 ya está cargado en cada etapa. Se completa y se revisa etapa por etapa, en una ventana con su propio chat.</p>
     ${procesosP3ModoHtml(p)}
     ${procesosFasesCardHtml(p)}
     ${procesosP3ResumenHtml(p, est)}
     ${procesosCatTarjetaHtml(p, null)}
-    <button class="btn btn-secondary btn-sm" onclick="procesosStep3SugerirTodas()" style="margin-bottom:8px">${est.hay ? '✦ Completar / sugerir todas las etapas con IA' : '✦ Sugerir equipos de todas las etapas'}</button>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0">
+      <button class="btn btn-primary" style="width:auto" onclick="procesosP3Guiar()">${todasConfirmadas ? '▦ Ver cómo quedó' : (hechas ? '▶ Seguir con la siguiente etapa' : '▶ Definir etapa por etapa')}</button>
+      <span class="hint" style="margin:0">${hechas} de ${etapas.length} etapas guardadas</span>
+      <details class="ps3-mas"><summary class="btn btn-secondary btn-sm" style="width:auto;list-style:none;cursor:pointer">⋯ Más</summary><div style="position:absolute;z-index:50;margin-top:4px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:6px;box-shadow:0 8px 28px rgba(0,0,0,.2);min-width:260px;display:flex;flex-direction:column">
+        ${faltanIA.length ? `<button class="ps2-menu-item" onclick="procesosP3CompletarTodas()">✦ Completar con IA las ${faltanIA.length} etapa(s) sin completar</button>` : ''}
+        ${est.hay && est.listo ? '<button class="ps2-menu-item" onclick="procesosP2Traer()">⇩ Traer de nuevo lo del Paso 2</button>' : ''}
+        <button class="ps2-menu-item" onclick="procesosP3Ir('resumen')">▦ Cómo quedó</button>
+      </div></details>
+    </div>
     <div id="procesos-step3-status-batch"></div>
     ${etapas.map(filaEtapa).join('')}
     ${procesosP3OcultasHtml(p)}
@@ -25696,14 +25838,12 @@ function procesosStep3AbrirEtapa(nombre) {
   renderProcesosStepContent();
 }
 
-function procesosStep3EtapaPanelHtml(nombreEtapa) {
+// La lista de equipos de una etapa (editable) con su botón de agregar: la usa la ventana de cada etapa del Paso 3
+function procesosStep3EquiposTablaHtml(nombreEtapa) {
   const p = procesosCurrentProyecto;
   const ed = (p.equipos_data && p.equipos_data.etapas) || {};
   const e = ed[nombreEtapa] || { equipos: [], chat: [], confirmada: false };
   const safe = nombreEtapa.replace(/'/g, "\\'");
-  const dd = p.diseno_data || {};
-  const h = dd.hojas?.[nombreEtapa] || {};
-  const valoresResumen = Object.entries(h.valoresConEtiqueta || {}).slice(0, 6);
   // Carga manual: texto libre (con autocompletar de la plantilla configurada
   // vía <datalist>) — si se escribe algo que no está en la plantilla de esta
   // etapa, procesosStep3SetEquipoCampo ofrece agregarlo ahí. La lista
@@ -25714,7 +25854,7 @@ function procesosStep3EtapaPanelHtml(nombreEtapa) {
   // Al pasar el mouse por un campo de texto cortado, se muestra el texto completo
   const hov = 'onmouseenter="procesosHoverTexto(this)" onmouseleave="procesosHoverTextoOcultar()" onfocus="procesosHoverTextoOcultar()"';
   const tipoFieldHtml = eq => `<input value="${esc(eq.tipo || '')}" placeholder="Tipo de equipo" list="${datalistId}" style="flex:1;min-width:160px" ${hov} onchange="procesosStep3SetEquipoCampo('${safe}','${eq.id}','tipo',this.value)" />`;
-  const est = procesosP2Estado(p), delPaso2 = !!(est.listo && est.porEtapa[nombreEtapa] && est.porEtapa[nombreEtapa].items.length);
+  const est = procesosP2Estado(p);
 
   const filaEquipo = eq => `
     <div class="field-row" style="padding:6px 0;display:flex;gap:6px;align-items:flex-start;flex-wrap:wrap">
@@ -25733,6 +25873,34 @@ function procesosStep3EtapaPanelHtml(nombreEtapa) {
       ${procesosFaseFilaHtml(p, nombreEtapa, eq)}
       ${procesosFotoFilaHtml(nombreEtapa, eq)}
     </div>`;
+
+  return `
+      ${datalistHtml}
+      ${(e.equipos || []).length ? `
+        <div class="field-row" style="padding:2px 0 4px;display:flex;gap:6px;font-size:11px;color:var(--text2);flex-wrap:wrap">
+          <span style="width:56px">Cant.</span><span style="flex:1;min-width:160px">Tipo</span><span style="flex:2;min-width:200px">Especificación</span><span style="flex:1;min-width:150px">Modelo</span><span style="flex:2;min-width:200px">Justificación</span>
+        </div>
+        ${e.equipos.map(filaEquipo).join('')}
+      ` : '<p class="hint">Todavía no hay equipos cargados para esta etapa.</p>'}
+      <button class="btn btn-secondary btn-sm" style="margin-top:6px" onclick="procesosStep3AgregarEquipo('${safe}')">+ Agregar equipo</button>
+
+`;
+}
+
+function procesosStep3EtapaPanelHtml(nombreEtapa) {
+  const p = procesosCurrentProyecto;
+  const ed = (p.equipos_data && p.equipos_data.etapas) || {};
+  const e = ed[nombreEtapa] || { equipos: [], chat: [], confirmada: false };
+  const safe = nombreEtapa.replace(/'/g, "\\'");
+  const dd = p.diseno_data || {};
+  const h = dd.hojas?.[nombreEtapa] || {};
+  const valoresResumen = Object.entries(h.valoresConEtiqueta || {}).slice(0, 6);
+  // Carga manual: texto libre (con autocompletar de la plantilla configurada
+  // vía <datalist>) — si se escribe algo que no está en la plantilla de esta
+  // etapa, procesosStep3SetEquipoCampo ofrece agregarlo ahí. La lista
+  // CERRADA sigue aplicando solo a "Sugerir equipos con IA" y al chat.
+  const plantillaMatch = procesosEquiposPlantillaDeEtapa(nombreEtapa);
+  const est = procesosP2Estado(p), delPaso2 = !!(est.listo && est.porEtapa[nombreEtapa] && est.porEtapa[nombreEtapa].items.length);
 
   return `
     <div class="card" style="margin-top:10px">
@@ -25754,15 +25922,7 @@ function procesosStep3EtapaPanelHtml(nombreEtapa) {
       ${procesosCatDatosHtml(p, nombreEtapa)}
       <div class="gap"></div>
       <label>Equipos</label>
-      ${datalistHtml}
-      ${(e.equipos || []).length ? `
-        <div class="field-row" style="padding:2px 0 4px;display:flex;gap:6px;font-size:11px;color:var(--text2);flex-wrap:wrap">
-          <span style="width:56px">Cant.</span><span style="flex:1;min-width:160px">Tipo</span><span style="flex:2;min-width:200px">Especificación</span><span style="flex:1;min-width:150px">Modelo</span><span style="flex:2;min-width:200px">Justificación</span>
-        </div>
-        ${e.equipos.map(filaEquipo).join('')}
-      ` : '<p class="hint">Todavía no hay equipos cargados para esta etapa.</p>'}
-      <button class="btn btn-secondary btn-sm" style="margin-top:6px" onclick="procesosStep3AgregarEquipo('${safe}')">+ Agregar equipo</button>
-
+      ${procesosStep3EquiposTablaHtml(nombreEtapa)}
       <label style="margin-top:14px">Chat de esta etapa</label>
       <p class="hint" style="margin-bottom:6px">Pedile que agregue, saque o ajuste equipos (ej: "agregá una bomba de reserva", "sacá el soplador y poné dos de menor capacidad").</p>
       <div id="procesos-step3-chat-box" style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;margin-bottom:8px">
@@ -26293,7 +26453,7 @@ async function procesosP3GuardarSugerencia(p, nombreEtapa, nuevos) {
     nuevos = nuevos.filter(f => { const c = procesosCriterioAire(p, nombreEtapa, f.tipo); if (c) notas.push(`No sumé "${f.tipo}". ${c}`); return !c; });
     nuevos = nuevos.filter(f => { const m = yaCargado(f); if (m) notas.push(`No sumé "${f.tipo}": ya lo tenés cargado a mano.`); return !m; });
     if (manuales.length) notas.push(`Se mantuvieron ${manuales.length} equipo(s) cargados o editados a mano.`);
-    await procesosP3Mutar(p, nombreEtapa, e => { e.equipos = manuales.concat(nuevos); e.confirmada = false; e.propuesta = null; e.nota = notas.join('\n'); });
+    await procesosP3Mutar(p, nombreEtapa, e => { e.equipos = manuales.concat(nuevos); e.confirmada = false; e.propuesta = null; e.nota = notas.join('\n'); e.iaHecha = true; });
     return;
   }
   const items = actuales.map(q => procesosP3Item(Object.assign({ k: 'quitar', filaId: q.id, nombre: q.tipo }, manuales.includes(q) ? { avisos: ['Lo cargaste o lo editaste a mano.'], incluir: false } : {}))).concat(nuevos.map(f => {
@@ -26303,7 +26463,7 @@ async function procesosP3GuardarSugerencia(p, nombreEtapa, nuevos) {
   }));
   await procesosCatListos();
   const separados = procesosP3SepararModelos(items);
-  await procesosP3Mutar(p, nombreEtapa, e => { e.propuesta = { items: separados, nota: [actuales.length ? 'Lista nueva para reemplazar la actual.' : 'Lista sugerida.', ...notas].join('\n') }; });
+  await procesosP3Mutar(p, nombreEtapa, e => { e.propuesta = { items: separados, nota: [actuales.length ? 'Lista nueva para reemplazar la actual.' : 'Lista sugerida.', ...notas].join('\n') }; e.iaHecha = true; });
 }
 // Corre "Sugerir equipos" para todas las etapas confirmadas del Paso 2, en
 // orden, una por una (no en paralelo — cada llamada puede tardar, y así el
@@ -26311,20 +26471,22 @@ async function procesosP3GuardarSugerencia(p, nombreEtapa, nuevos) {
 // equipos cargados (para no destruir ediciones manuales sin avisar) — esas
 // se cuentan como "saltadas" y se pueden rehacer a mano con el botón
 // individual, que sí pide confirmación.
-async function procesosStep3SugerirTodas() {
+// Devuelve el texto del resultado (o null si no pudo arrancar). 'progreso' recibe lo que se va haciendo (por defecto, el aviso de la pantalla)
+async function procesosStep3SugerirTodasCore(progreso) {
   const p = procesosCurrentProyecto;
   const statusId = 'procesos-step3-status-batch';
+  progreso = progreso || (t => showMsg(statusId, 'loading', t));
   const etapas = procesosStep3EtapasConfirmadas(p);
-  if (!etapas.length) { alert('Todavía no hay etapas confirmadas en el Paso 2.'); return; }
+  if (!etapas.length) return 'Todavía no hay etapas confirmadas en el Paso 2.';
   let hechas = 0, saltadas = 0, fallidas = [];
   await procesosEquiposPreparar(p);
-  if (!procesosP2Listo(p)) { showMsg(statusId, 'error', '✕ No se pudo leer la planilla del Paso 2: probá de nuevo.'); return; }
+  if (!procesosP2Listo(p)) return '✕ No se pudo leer la planilla del Paso 2: probá de nuevo.';
   for (let i = 0; i < etapas.length; i++) {
     const nombre = etapas[i], eAct = procesosP3Etapa(p, nombre), x = procesosP2Estado(p).porEtapa[nombre];
     const conPaso2 = !!(x && x.items.length);
     // se salta lo que ya tiene trabajo: propuesta pendiente, o equipos que no sean el borrador del Paso 2 todavía sin completar
     if ((eAct.propuesta && eAct.propuesta.items.length) || (eAct.equipos.length && !(conPaso2 && !eAct.completadoIA && eAct.equipos.every(q => q.p2)))) { saltadas++; continue; }
-    showMsg(statusId, 'loading', `${conPaso2 ? 'Completando' : 'Sugiriendo equipos'} (${i+1}/${etapas.length}): ${nombre}...`);
+    progreso(`${conPaso2 ? 'Completando' : 'Sugiriendo equipos'} (${i+1}/${etapas.length}): ${nombre}...`);
     try {
       delete _procesosStep3MatchInfo[nombre];
       if (conPaso2) await procesosP3Completar(nombre); else await procesosStep3SugerirEquiposCore(nombre);
@@ -26333,7 +26495,7 @@ async function procesosStep3SugerirTodas() {
       console.warn(`No se pudo sugerir equipos para "${nombre}":`, e.message);
       fallidas.push(nombre);
     }
-    if (procesosCurrentProyecto !== p) return; // el usuario se fue del proyecto a mitad de camino
+    if (procesosCurrentProyecto !== p) return null; // el usuario se fue del proyecto a mitad de camino
   }
   const st = document.getElementById(statusId); if (st) st.innerHTML = '';
   renderProcesosStepContent();
@@ -26343,7 +26505,11 @@ async function procesosStep3SugerirTodas() {
   if (fallidas.length) msg += ` No se pudo con: ${fallidas.join(', ')}.`;
   const sinModelo = etapas.map(n => ({ n, nota: procesosStep3MatchNotaTxt(n) })).filter(x => x.nota);
   if (sinModelo.length) msg += '\n\nMarca / modelo por etapa:\n' + sinModelo.map(x => `- ${x.n}: ${x.nota}`).join('\n');
-  alert(msg);
+  return msg;
+}
+async function procesosStep3SugerirTodas() {
+  const r = await procesosStep3SugerirTodasCore();
+  if (r) alert(r);
 }
 
 // Paso 2 de 2: dado un listado YA armado (tipo/cantidad/especificacion
