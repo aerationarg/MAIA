@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.6";
+  const APP_VERSION = "v.7";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -879,8 +879,8 @@
       </div>
 
       <div class="card" id="hallazgos-todos-card" style="display:none">
-        <div class="card-label">Todos los hallazgos (SGI)</div>
-        <p class="hint" style="margin-top:-6px;margin-bottom:10px">Solo la coordinación de SGI (y Admin) ve todos los hallazgos, de cualquier área.</p>
+        <div class="card-label">Esperando que los completen (todas las áreas)</div>
+        <p class="hint" style="margin-top:-6px;margin-bottom:10px">Hallazgos asignados a alguien que todavía no los completó. Los confirmados e insertados no aparecen acá.</p>
         <div id="hallazgos-todos-list" class="empty">Cargando...</div>
       </div>
     </div>
@@ -5615,8 +5615,8 @@ async function hallazgosGuardar(id) {
 
     _hallazgosAviso = (document.getElementById(statusId) || {}).textContent || '';
     hallazgosLinkCerrar();
-    const enSuLugar = id && isSGI && hRow.estado === 'completado' ? await hallazgosMostrarEnSuLugar(id, '✓ Confirmado e insertado en el Excel como {ha}', true) : false;
-    if (!enSuLugar) hallazgosRefrescar(id && isSGI ? id : null);
+    if (id && isSGI && hRow.estado === 'completado') hallazgosAvisoRevision(`✓ ${hRow.ha_id || 'Hallazgo'} confirmado${hallazgoEnExcel(hRow) ? ' y actualizado' : ' e insertado'} en el Excel`, true);
+    hallazgosRefrescar(id && isSGI ? id : null);
   } catch(e) {
     showMsg(statusId,'error','✕ ' + e.message);
     const st = document.getElementById(statusId); if (st && st.scrollIntoView) st.scrollIntoView({ block: 'nearest' });
@@ -5915,14 +5915,13 @@ function hallazgosRenderRevisionItem(h) {
       </div>
     </div>`;
 }
-// Después de confirmar: en el mismo lugar queda el hallazgo ya insertado, como se ven todos los insertados (sin recargar ni saltar)
-async function hallazgosMostrarEnSuLugar(id, aviso, colorOk) {
-  const w = document.getElementById('hz-rev-wrap-' + id); if (!w) return false;
-  let h = null;
-  try { const session = JSON.parse(localStorage.getItem('daia_session') || 'null'); const r = await supaFetch(`/rest/v1/hallazgos?select=*&id=eq.${id}`, { headers: { Authorization: 'Bearer ' + session.token } }); const rows = await r.json(); h = r.ok && rows[0]; } catch (e) { h = null; }
-  if (!h) return false;
-  w.innerHTML = `<div class="status-msg" style="display:block;margin:0 0 6px;background:${colorOk ? 'var(--green-bg)' : 'var(--surface2)'};color:${colorOk ? 'var(--green)' : 'var(--text)'}">${esc(String(aviso || '').replace('{ha}', h.ha_id || ''))}</div>${hallazgosRenderCompactItem(h, { showDelete: false })}`;
-  return true;
+// Después de confirmar o rechazar, el hallazgo sale de la lista de revisión (ya no hay nada más que hacer); queda un aviso breve arriba
+function hallazgosAvisoRevision(texto, ok) {
+  const lista = document.getElementById('hallazgos-revision-list'); if (!lista || !lista.parentNode) return;
+  let av = document.getElementById('hz-rev-aviso');
+  if (!av) { av = document.createElement('div'); av.id = 'hz-rev-aviso'; av.className = 'status-msg'; lista.parentNode.insertBefore(av, lista); }
+  av.style.cssText = 'display:block;margin:0 0 8px;background:' + (ok ? 'var(--green-bg)' : 'var(--surface2)') + ';color:' + (ok ? 'var(--green)' : 'var(--text)');
+  av.textContent = texto; clearTimeout(av._t); av._t = setTimeout(() => { if (av.parentNode) av.remove(); }, 6000);
 }
 // Abre o cierra el formulario de revisión de un hallazgo (la lista queda compacta, como las demás)
 function hallazgosRevToggle(id, abrir) {
@@ -5986,7 +5985,8 @@ async function hallazgosRechazar(id) {
       }
     } catch(notifyErr) { console.warn('No se pudo notificar el rechazo:', notifyErr.message); }
     showMsg(statusId, 'success', '✓ Rechazado' + (comentario ? ': ' + comentario : '') + '.');
-    if (!(await hallazgosMostrarEnSuLugar(id, '✕ Rechazado' + (comentario ? ': ' + comentario : '') + ' — se le avisó a quien lo cargó.', false))) hallazgosRefrescar(id);
+    hallazgosAvisoRevision('✕ ' + (h.ha_id || 'Hallazgo') + ' rechazado: se le avisó a quien lo cargó', false);
+    hallazgosRefrescar(id);
   } catch(e) {
     showMsg(statusId, 'error', '✕ ' + e.message);
   }
@@ -6292,7 +6292,9 @@ async function renderHallazgos() {
       const res = await supaFetch(`/rest/v1/hallazgos?select=*&order=created_at.desc&limit=50`, {headers:{Authorization:'Bearer '+session.token}});
       const rows = await res.json();
       todosEl.className = rows.length ? '' : 'empty';
-      todosEl.innerHTML = rows.length ? rows.map(hallazgosRenderCompactItem).join('') : 'Todavía no hay hallazgos cargados.';
+      const pend = rows.filter(h => h.estado === 'pendiente');   // lo ya confirmado e insertado no hace falta mirarlo, y lo que espera revisión está en su tarjeta
+      todosEl.className = pend.length ? '' : 'empty';
+      todosEl.innerHTML = pend.length ? pend.map(hallazgosRenderCompactItem).join('') : 'No hay hallazgos esperando que alguien los complete.';
     } catch(e) { todosEl.innerHTML = 'Error al cargar.'; }
   }
 }
