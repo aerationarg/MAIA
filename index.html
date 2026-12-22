@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.8";
+  const APP_VERSION = "v.9";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -5551,7 +5551,13 @@ function hallazgosUpdateNewSubmitLabel() {
 // Guarda un hallazgo — crea uno nuevo si id es null, o edita el existente. Siempre queda listo
 // para revisión: si quien guarda es coordinador de SGI se inserta directo en el Excel; si no,
 // queda en la cola de revisión de SGI.
+let _hzGuardando = {};
 async function hallazgosGuardar(id) {
+  if (id && _hzGuardando[id]) return;   // ya se está insertando: un segundo clic duplicaría la fila en el Excel
+  if (id) _hzGuardando[id] = true;
+  try { return await hallazgosGuardarCore(id); } finally { if (id) delete _hzGuardando[id]; }
+}
+async function hallazgosGuardarCore(id) {
   const idPrefix = id ? ('hedit-'+id) : 'hnew';
   const statusId = id ? ('hedit-status-'+id) : 'hallazgos-new-status';
   const fields = hallazgosCollectFieldsForm(idPrefix);
@@ -5707,13 +5713,37 @@ async function hallazgosLoadExistingList(forceRefresh, cfgDestino) {
 // Escribe TODOS los campos del hallazgo en el Excel. Si ya se había insertado antes (ha_row
 // guardado), reutiliza esa misma fila; si es la primera vez, genera el próximo HA-### y usa
 // una fila nueva — nunca se pide elegir manualmente en cuál insertar.
+// Escribe la fila del hallazgo en pocas llamadas (antes eran ~40 celda por celda y podía tardar un minuto): se lee el formato de la fila, se corrige el de las fechas que no lo tengan y se escribe todo junto.
+// `nueva` = { id, fecha } cuando es una fila nueva (también escribe las columnas C y D); null cuando solo se actualizan los campos.
+async function hallazgosEscribirFila(token, excelBase, fila, fields, nueva) {
+  const colIni = nueva ? 'C' : 'E', dir = `${colIni}${fila}:U${fila}`, H = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  const cols = []; for (let c = colIni.charCodeAt(0); c <= 'U'.charCodeAt(0); c++) cols.push(String.fromCharCode(c));
+  let fmts = [];
+  try { const r = await fetch(excelBase + `range(address='${dir}')?$select=numberFormat`, { headers: H }); fmts = r.ok ? ((((await r.json()).numberFormat) || [[]])[0] || []) : []; } catch (e) { fmts = []; }
+  const vals = cols.map(c => {
+    if (c === 'C') return nueva.id;
+    if (c === 'D') return hallazgosSerialFecha(nueva.fecha) ?? '';
+    const f = HALLAZGOS_FIELDS.find(x => x.col === c); if (!f) return '';
+    if (f.type === 'date') { const n = hallazgosSerialFecha(fields[f.key]); return n == null ? (fields[f.key] ?? '') : n; }
+    return fields[f.key] ?? '';
+  });
+  // Las fechas que van como número y están en una celda sin formato de fecha se corrigen antes (para que no se vean como 46000)
+  for (let i = 0; i < cols.length; i++) {
+    const esFecha = cols[i] === 'D' ? !!nueva : (HALLAZGOS_FIELDS.find(x => x.col === cols[i]) || {}).type === 'date';
+    if (esFecha && typeof vals[i] === 'number' && !/[dmy]/i.test(String(fmts[i] || ''))) {
+      try { await fetch(excelBase + `range(address='${cols[i]}${fila}')`, { method: 'PATCH', headers: H, body: JSON.stringify({ numberFormat: [['d/m/yyyy']] }) }); } catch (e) { /* se escribe igual */ }
+    }
+  }
+  const resp = await fetch(excelBase + `range(address='${dir}')`, { method: 'PATCH', headers: H, body: JSON.stringify({ values: [vals] }) });
+  if (!resp.ok) { const e = await resp.json().catch(() => ({})); throw new Error(e.error && e.error.message || 'Error al escribir la fila ' + fila + ' del Excel.'); }
+}
 async function hallazgosInsertarEnExcel(id, hRow, fields) {
   const cfg = await hallazgosCfgDe(hRow);
   if (!cfg.excelId) throw new Error('No hay Excel configurado. Pedile a un Admin que lo seleccione en Cfg Hallazgos.');
   const token = await getMsToken();
   const excelBase = `https://graph.microsoft.com/v1.0/sites/${cfg.excelS}/drive/items/${cfg.excelId}/workbook/worksheets('Hallazgos')/`;
   let targetRow = hRow.ha_row;
-  let newId = hRow.ha_id;
+  let newId = hRow.ha_id, nuevaFila = false;
   if (targetRow && newId) {
     targetRow = await hallazgosFilaDe(token, excelBase, newId, targetRow);
     if (!targetRow) throw new Error(`No encuentro ${newId} en la columna ID del Excel vinculado (¿se borró la fila, cambió el número o se movieron las columnas?). No se escribió nada, para no pisar otro hallazgo.`);
@@ -5730,13 +5760,9 @@ async function hallazgosInsertarEnExcel(id, hRow, fields) {
     // Ya sale numerado desde que se creó: se conserva el número salvo que el Excel ya lo haya usado para otro hallazgo
     if (newId && list.some(x => String(x.id).trim().toUpperCase() === String(newId).trim().toUpperCase())) { _hzExcelMax.t = 0; newId = null; }
     if (!newId) { _hzExcelMax.t = 0; newId = (await hallazgosSiguienteNumero()) || ('HA-' + (maxNum + 1)); }
-    await hallazgosPatchCell(token, excelBase, `C${targetRow}`, newId);
-    await hallazgosPatchFecha(token, excelBase, `D${targetRow}`, today());
+    nuevaFila = true;
   }
-  for (const f of HALLAZGOS_FIELDS) {
-    if (f.type === 'date') await hallazgosPatchFecha(token, excelBase, `${f.col}${targetRow}`, fields[f.key]);
-    else await hallazgosPatchCell(token, excelBase, `${f.col}${targetRow}`, fields[f.key] ?? '');
-  }
+  await hallazgosEscribirFila(token, excelBase, targetRow, fields, nuevaFila ? { id: newId, fecha: today() } : null);
   _hallazgosExistingCache = null; // invalidar cache: el excel cambió
 
   // El Excel ya se escribió (lo importante). Esto es solo para reflejar el estado acá —
