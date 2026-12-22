@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.5";
+  const APP_VERSION = "v.6";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -5439,8 +5439,49 @@ async function hallazgosFindCoordinadorSGI() {
   return data[0] || null;
 }
 
+// ── Numeración: cada hallazgo sale con su HA-### desde que se crea (el siguiente al más alto entre MAIA y el Excel), aunque falte confirmarlo ──
+let _hzExcelMax = { t: 0, emp: '', n: 0 };
+async function hallazgosMaxNumero() {
+  const session = JSON.parse(localStorage.getItem('daia_session') || 'null'); let max = 0;
+  const r = await supaFetch(`/rest/v1/hallazgos?select=ha_id&empresa=eq.${currentEmpresa}&ha_id=not.is.null&limit=5000`, { headers: { Authorization: 'Bearer ' + session.token } });
+  const rows = await r.json(); if (!r.ok || !Array.isArray(rows)) throw new Error('No se pudo leer la numeración de MAIA.');
+  rows.forEach(x => { const m = String(x.ha_id).match(/(\d+)\s*$/); if (m) max = Math.max(max, parseInt(m[1], 10)); });
+  try {   // el Excel puede tener números que MAIA no conoce; si no se puede leer, se verifica al insertar
+    if (Date.now() - _hzExcelMax.t > 60000 || _hzExcelMax.emp !== currentEmpresa) {
+      const list = await hallazgosLoadExistingList(true); let n = 0;
+      list.forEach(x => { const m = String(x.id).match(/(\d+)\s*$/); if (m) n = Math.max(n, parseInt(m[1], 10)); });
+      _hzExcelMax = { t: Date.now(), emp: currentEmpresa, n };
+    }
+    max = Math.max(max, _hzExcelMax.n);
+  } catch (e) { /* sin Excel */ }
+  return max;
+}
+// 'HA-###' para un hallazgo nuevo, o null si no se pudo calcular (después lo numera la coordinación)
+async function hallazgosSiguienteNumero() { try { return 'HA-' + ((await hallazgosMaxNumero()) + 1); } catch (e) { console.warn('Sin número de hallazgo:', e.message); return null; } }
+// Una sola vez por sesión, quien coordina (o Admin) numera los que quedaron sin número, en el orden en que se cargaron
+let _hzNumerando = false, _hzNumerado = '';
+async function hallazgosNumerarPendientes() {
+  if (_hzNumerando || _hzNumerado === currentEmpresa || !hallazgosVeConfirmar()) return 0;
+  _hzNumerando = true; let hechos = 0;
+  try {
+    const session = JSON.parse(localStorage.getItem('daia_session') || 'null');
+    const r = await supaFetch(`/rest/v1/hallazgos?select=id&empresa=eq.${currentEmpresa}&ha_id=is.null&order=created_at.asc&limit=300`, { headers: { Authorization: 'Bearer ' + session.token } });
+    const rows = await r.json(); if (!r.ok || !Array.isArray(rows)) return 0;
+    if (rows.length) {
+      let n = await hallazgosMaxNumero();
+      for (const x of rows) {
+        n++; const w = await supaFetch(`/rest/v1/hallazgos?id=eq.${x.id}&ha_id=is.null`, { method: 'PATCH', headers: { Authorization: 'Bearer ' + session.token, Prefer: 'return=representation' }, body: JSON.stringify({ ha_id: 'HA-' + n }) });
+        const ok = w.ok && ((await w.json().catch(() => [])) || []).length; if (ok) { hechos++; logEvento('hallazgo', x.id, 'numerado', 'HA-' + n); } else n--;
+      }
+    }
+    _hzNumerado = currentEmpresa;
+  } catch (e) { console.warn('No se pudo numerar los pendientes:', e.message); }
+  finally { _hzNumerando = false; }
+  return hechos;
+}
 // Un hallazgo nuevo que espera confirmación para insertarse en el Excel: solo lo ven quien coordina SGI y Admin (los demás se enteran por mail si se rechaza)
-const hallazgoParaConfirmar = h => h.estado === 'completado' && !h.ha_id;
+const hallazgoEnExcel = h => !!h.ha_row;   // el número (HA-###) se asigna al crear; que esté en el Excel lo dice la fila
+const hallazgoParaConfirmar = h => h.estado === 'completado' && !hallazgoEnExcel(h);
 const hallazgosVeConfirmar = () => hallazgosIsCoordSGI() || currentSector === 'Admin';
 const hallazgosVisibles = rows => hallazgosVeConfirmar() ? rows : (rows || []).filter(h => !hallazgoParaConfirmar(h));
 function hallazgosIsCoordSGI() { return currentSector === 'SGI' && !!currentUser?.coordinador; }
@@ -5529,7 +5570,7 @@ async function hallazgosGuardar(id) {
       const payload = Object.assign({}, fields, {
         empresa: currentEmpresa, creado_por: currentUser.id, creado_por_nombre: nombreActor,
         asignado_a: asignadoId, asignado_a_nombre: asignadoNombre, asignado_a_email: asignadoEmail,
-        estado: asignadoId ? 'pendiente' : 'completado',
+        estado: asignadoId ? 'pendiente' : 'completado', ha_id: await hallazgosSiguienteNumero(),
       }, asignadoId ? {} : { completado_at: new Date().toISOString() });
       const res = await supaFetch('/rest/v1/hallazgos', { method:'POST', headers:{Authorization:'Bearer '+session.token, Prefer:'return=representation'}, body: JSON.stringify(payload) });
       const created = await res.json();
@@ -5569,12 +5610,13 @@ async function hallazgosGuardar(id) {
     } else {
       try { await hallazgosNotifyCoordinador(nombreActor, fields); }
       catch(notifyErr) { console.warn('No se pudo notificar a SGI:', notifyErr.message); }
-      showMsg(statusId,'success', hRow.ha_id ? `✓ Guardado y enviado a revisión de SGI. ${hRow.ha_id} se actualiza en el Excel recién cuando SGI lo apruebe.` : '✓ Guardado y enviado a revisión de SGI.');
+      showMsg(statusId,'success', hallazgoEnExcel(hRow) ? `✓ Guardado y enviado a revisión de SGI. ${hRow.ha_id} se actualiza en el Excel recién cuando SGI lo apruebe.` : '✓ Guardado y enviado a revisión de SGI.');
     }
 
     _hallazgosAviso = (document.getElementById(statusId) || {}).textContent || '';
     hallazgosLinkCerrar();
-    hallazgosRefrescar(id && hRow.estado !== 'pendiente' ? (isSGI ? id : null) : null);
+    const enSuLugar = id && isSGI && hRow.estado === 'completado' ? await hallazgosMostrarEnSuLugar(id, '✓ Confirmado e insertado en el Excel como {ha}', true) : false;
+    if (!enSuLugar) hallazgosRefrescar(id && isSGI ? id : null);
   } catch(e) {
     showMsg(statusId,'error','✕ ' + e.message);
     const st = document.getElementById(statusId); if (st && st.scrollIntoView) st.scrollIntoView({ block: 'nearest' });
@@ -5677,7 +5719,9 @@ async function hallazgosInsertarEnExcel(id, hRow, fields) {
       const m = x.id.match(/(\d+)\s*$/);
       if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
     });
-    newId = 'HA-' + (maxNum + 1);
+    // Ya sale numerado desde que se creó: se conserva el número salvo que el Excel ya lo haya usado para otro hallazgo
+    if (newId && list.some(x => String(x.id).trim().toUpperCase() === String(newId).trim().toUpperCase())) { _hzExcelMax.t = 0; newId = null; }
+    if (!newId) { _hzExcelMax.t = 0; newId = (await hallazgosSiguienteNumero()) || ('HA-' + (maxNum + 1)); }
     await hallazgosPatchCell(token, excelBase, `C${targetRow}`, newId);
     await hallazgosPatchFecha(token, excelBase, `D${targetRow}`, today());
   }
@@ -5705,7 +5749,7 @@ function hallazgosEstadoBadge(h) {
   if (h.estado === 'pendiente' && h.rechazado_at) {
     return `<span class="badge badge-pending" style="color:var(--red);border-color:var(--red)" title="${esc(h.rechazo_comentario||'')}">Rechazado — a corregir</span>`;
   }
-  const label = { pendiente: h.asignado_a ? 'Asignado a '+(h.asignado_a_nombre||'—') : 'Pendiente', completado: h.ha_id ? 'Cambios de '+h.ha_id+' en revisión de SGI' : 'En revisión de SGI', insertado: 'Insertado ('+(h.ha_id||'')+')' }[h.estado] || h.estado;
+  const label = { pendiente: h.asignado_a ? 'Asignado a '+(h.asignado_a_nombre||'—') : 'Pendiente', completado: hallazgoEnExcel(h) ? 'Cambios de '+h.ha_id+' en revisión de SGI' : 'En revisión de SGI', insertado: 'Insertado ('+(h.ha_id||'')+')' }[h.estado] || h.estado;
   const cls = { pendiente:'badge-pending', completado:'badge-processing', insertado:'badge-done' }[h.estado] || 'badge-pending';
   return `<span class="badge ${cls}">${esc(label)}</span>`;
 }
@@ -5732,12 +5776,54 @@ function hallazgosRenderCompactItem(h, opts) {
     <div id="hallazgo-edit-${h.id}"></div>`;
 }
 
+// ── Reasignar: quien lo tiene asignado, la coordinación de su área (ej. Ingeniería) y SGI pueden pasárselo a otra persona ──
+function hallazgosAreasDe(h) {
+  const lista = t => String(t || '').split(',').map(x => x.trim()).filter(x => x && !/^(no aplica|n\/a|na)$/i.test(x));
+  let a = lista(h.area_responsable).concat(lista(h.area_responsable2)); if (!a.length) a = lista(h.area_asociada);
+  return a;
+}
+function hallazgosPuedeReasignar(h) {
+  if (!currentUser || !h) return false;
+  if (hallazgosVeConfirmar() || h.asignado_a === currentUser.id) return true;
+  return !!currentUser.coordinador && hallazgoEsDeArea(h, currentSector);
+}
+function hallazgosReasignarHtml(h) {
+  if (!hallazgosPuedeReasignar(h)) return '';
+  return `<div class="hint" style="margin:0 0 10px"><b>Asignado a:</b> ${h.asignado_a_nombre ? esc(h.asignado_a_nombre) : 'nadie todavía'}</div><div id="hreasig-box-${h.id}" style="margin:-4px 0 12px"></div>`;
+}
+async function hallazgosReasignarPintar(id) {
+  const box = document.getElementById('hreasig-box-' + id), h = _hallazgosRowCache[id]; if (!box || !h) return;
+  const perf = await audPerfilesCargar(), areas = hallazgosAreasDe(h), todas = hallazgosVeConfirmar() || areas.includes(HALLAZGOS_TODAS) || !areas.length;
+  const cand = perf.filter(p => p.id !== h.asignado_a && (todas || areas.includes(p.sector)));
+  const mismo = document.getElementById('hreasig-box-' + id); if (!mismo) return;
+  mismo.innerHTML = `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><select id="hreasig-${id}" style="width:auto;min-width:220px;font-size:13px;padding:5px 8px"><option value="">Pasárselo a…</option>${cand.map(p => `<option value="${esc(p.id)}">${esc(p.nombre || p.email)}${p.sector ? ' — ' + esc(p.sector) : ''}</option>`).join('')}${h.asignado_a ? '<option value="__nadie">— Dejar sin asignar —</option>' : ''}</select><button class="btn btn-secondary btn-sm" style="width:auto" onclick="hallazgosReasignar('${id}')">Reasignar</button></div><div id="hreasig-status-${id}"></div>`;
+}
+async function hallazgosReasignar(id) {
+  const h = _hallazgosRowCache[id], sel = document.getElementById('hreasig-' + id), st = 'hreasig-status-' + id; if (!h || !sel || !sel.value) { showMsg(st, 'error', '✕ Elegí a quién se lo pasás.'); return; }
+  const perf = await audPerfilesCargar(), p = sel.value === '__nadie' ? null : perf.find(x => x.id === sel.value); if (sel.value !== '__nadie' && !p) { showMsg(st, 'error', '✕ No encontré a esa persona.'); return; }
+  try {
+    showMsg(st, 'loading', 'Reasignando...');
+    const session = JSON.parse(localStorage.getItem('daia_session') || 'null');
+    const res = await supaFetch(`/rest/v1/hallazgos?id=eq.${id}`, { method: 'PATCH', headers: { Authorization: 'Bearer ' + session.token, Prefer: 'return=representation' }, body: JSON.stringify({ asignado_a: p ? p.id : null, asignado_a_nombre: p ? (p.nombre || p.email) : null, asignado_a_email: p ? (p.email || null) : null }) });
+    const rows = await res.json().catch(() => null); if (!res.ok || !rows || !rows.length) throw new Error('No se pudo reasignar (revisá permisos en Supabase).');
+    const quien = currentUser.nombre || currentUser.email || '—';
+    logEvento('hallazgo', id, 'asignado', p ? `Reasignado de ${h.asignado_a_nombre || 'nadie'} a ${p.nombre || p.email} (por ${quien})` : `Quedó sin asignar (por ${quien})`);
+    if (p) {
+      const titulo = h.ha_id ? `Te asignaron el hallazgo ${h.ha_id}` : 'Te asignaron un hallazgo';
+      try { await notifCreate(p.id, titulo, `${quien} te lo asignó: ${(h.descripcion || '').slice(0, 140)}`, 'hallazgos'); } catch (e) { /* el aviso es un extra */ }
+      try { if (p.email) await hallazgosSendMail(titulo + ' — MAIA', `<p><b>${esc(quien)}</b> te asignó ${h.ha_id ? 'el hallazgo <b>' + esc(h.ha_id) + '</b>' : 'un hallazgo'} para que lo gestiones.</p><p><b>Descripción:</b> ${esc(h.descripcion || '').replace(/\n/g, '<br>')}</p><p>Entrá a la sección Hallazgos de MAIA${h.ha_id ? ' (o abrí el link ?hallazgo=' + esc(h.ha_id) + ')' : ''}.</p>`, p.email); } catch (e) { console.warn('No se pudo avisar por mail:', e.message); }
+    }
+    hallazgosRefrescar();
+  } catch (e) { showMsg(st, 'error', '✕ ' + e.message); }
+}
 function hallazgosRenderEditForm(h) {
   const idPrefix = 'hedit-' + h.id;
-  const nota = h.ha_id ? (hallazgosIsCoordSGI() ? `Ya está en el Excel como ${h.ha_id}: al guardar se actualiza esa fila.` : `Ya está en el Excel como ${h.ha_id}. Lo que cambies pasa a revisión de SGI y llega al Excel recién cuando SGI lo aprueba.`) : '';
+  if (hallazgosPuedeReasignar(h)) setTimeout(() => hallazgosReasignarPintar(h.id), 0);
+  const nota = hallazgoEnExcel(h) ? (hallazgosIsCoordSGI() ? `Ya está en el Excel como ${h.ha_id}: al guardar se actualiza esa fila.` : `Ya está en el Excel como ${h.ha_id}. Lo que cambies pasa a revisión de SGI y llega al Excel recién cuando SGI lo aprueba.`) : '';
   return `
     <div class="result-card" style="margin-top:8px">
       ${nota ? `<div class="hint" style="margin:0 0 10px"><b>${esc(nota)}</b></div>` : ''}
+      ${hallazgosReasignarHtml(h)}
       ${hallazgosRenderFieldsForm(idPrefix, h)}
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn btn-primary btn-sm" onclick="hallazgosGuardar('${h.id}')">${hallazgosSubmitBtnLabel()}</button>
@@ -5812,22 +5898,31 @@ function hallazgosRenderRevisionItem(h) {
       <div class="file-item">
         <div class="file-info">
           <div class="file-name">${h.ha_id ? '<b>' + esc(h.ha_id) + '</b> · ' : ''}${esc((h.descripcion||'').slice(0,80))}</div>
-          <div class="file-size">${new Date(h.created_at).toLocaleDateString('es-AR')}${h.creado_por_nombre?' · '+esc(h.creado_por_nombre):''}${h.asignado_a_nombre ? ' · completó '+esc(h.asignado_a_nombre) : ''}${area ? ' · ' + esc(area) : ''}${h.ha_id ? ' · actualización' : ''}</div>
+          <div class="file-size">${new Date(h.created_at).toLocaleDateString('es-AR')}${h.creado_por_nombre?' · '+esc(h.creado_por_nombre):''}${h.asignado_a_nombre ? ' · completó '+esc(h.asignado_a_nombre) : ''}${area ? ' · ' + esc(area) : ''}${hallazgoEnExcel(h) ? ' · actualización' : ''}</div>
         </div>
         <button class="btn btn-primary btn-sm" style="width:auto;margin-left:6px" id="hz-rev-btn-${h.id}" onclick="hallazgosRevToggle('${h.id}')">Revisar</button>
         <button class="np-item-remove" onclick="verHistorial('hallazgo','${h.id}')" title="Ver historial" style="margin-left:2px">🕘</button>
       </div>
       <div class="result-card" id="hallazgo-rev-${h.id}" style="display:none">
-        ${h.ha_id ? `<div class="hint" style="margin:0 0 6px"><b>Actualización de ${esc(h.ha_id)}:</b> ya está en el Excel; al confirmar se actualiza esa misma fila.</div>` : ''}
+        ${hallazgoEnExcel(h) ? `<div class="hint" style="margin:0 0 6px"><b>Actualización de ${esc(h.ha_id)}:</b> ya está en el Excel; al confirmar se actualiza esa misma fila.</div>` : ''}
         <div class="result-filename">De: ${esc(h.creado_por_nombre||'—')}${h.asignado_a_nombre ? ' · completado por '+esc(h.asignado_a_nombre) : ''} · ${new Date(h.created_at).toLocaleDateString('es-AR')}</div>
         ${hallazgosRenderFieldsForm('hedit-'+h.id, h)}
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-primary" onclick="hallazgosGuardar('${h.id}')">${h.ha_id ? '✓ Confirmar y actualizar ' + esc(h.ha_id) + ' en el Excel' : '✓ Confirmar e insertar en Excel'}</button>
+          <button class="btn btn-primary" onclick="hallazgosGuardar('${h.id}')">${hallazgoEnExcel(h) ? '✓ Confirmar y actualizar ' + esc(h.ha_id) + ' en el Excel' : '✓ Confirmar e insertar ' + (h.ha_id ? esc(h.ha_id) + ' ' : '') + 'en Excel'}</button>
           <button class="btn btn-secondary" style="color:var(--red)" onclick="hallazgosRechazar('${h.id}')">✕ Rechazar</button>
         </div>
         <div id="hedit-status-${h.id}"></div>
       </div>
     </div>`;
+}
+// Después de confirmar: en el mismo lugar queda el hallazgo ya insertado, como se ven todos los insertados (sin recargar ni saltar)
+async function hallazgosMostrarEnSuLugar(id, aviso, colorOk) {
+  const w = document.getElementById('hz-rev-wrap-' + id); if (!w) return false;
+  let h = null;
+  try { const session = JSON.parse(localStorage.getItem('daia_session') || 'null'); const r = await supaFetch(`/rest/v1/hallazgos?select=*&id=eq.${id}`, { headers: { Authorization: 'Bearer ' + session.token } }); const rows = await r.json(); h = r.ok && rows[0]; } catch (e) { h = null; }
+  if (!h) return false;
+  w.innerHTML = `<div class="status-msg" style="display:block;margin:0 0 6px;background:${colorOk ? 'var(--green-bg)' : 'var(--surface2)'};color:${colorOk ? 'var(--green)' : 'var(--text)'}">${esc(String(aviso || '').replace('{ha}', h.ha_id || ''))}</div>${hallazgosRenderCompactItem(h, { showDelete: false })}`;
+  return true;
 }
 // Abre o cierra el formulario de revisión de un hallazgo (la lista queda compacta, como las demás)
 function hallazgosRevToggle(id, abrir) {
@@ -5891,7 +5986,7 @@ async function hallazgosRechazar(id) {
       }
     } catch(notifyErr) { console.warn('No se pudo notificar el rechazo:', notifyErr.message); }
     showMsg(statusId, 'success', '✓ Rechazado' + (comentario ? ': ' + comentario : '') + '.');
-    hallazgosRefrescar(id);
+    if (!(await hallazgosMostrarEnSuLugar(id, '✕ Rechazado' + (comentario ? ': ' + comentario : '') + ' — se le avisó a quien lo cargó.', false))) hallazgosRefrescar(id);
   } catch(e) {
     showMsg(statusId, 'error', '✕ ' + e.message);
   }
@@ -5905,9 +6000,9 @@ const hallazgoAbierto = h => !HALLAZGOS_CERRADOS.includes(h.estado_hallazgo);
 const hallazgosNorm = t => String(t == null ? '' : t).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 // Cómo se llaman las áreas en el Excel (texto libre, sin tildes, abreviaturas) → sectores de MAIA. Los más largos van primero
 const HALLAZGOS_ALIAS_AREAS = [
-  ['comercial, procesos y marketing', ['Comercial', 'Procesos', 'Marketing']], ['procesos e ingenieria', ['Procesos', 'Ingeniería']], ['ingenieria y obras', ['Ingeniería']], ['compras y comex', ['Compras y Comex']],
+  ['comercial, procesos y marketing', ['Comercial', 'Procesos', 'Marketing']], ['procesos e ingenieria', ['Procesos', 'Ingeniería']], ['ingenieria y obras', ['Ingeniería']], ['compras y comex', ['Compras', 'COMEX']],
   ['administracion', ['Administración']], ['ingenieria', ['Ingeniería']], ['direccion', ['Dirección']], ['tecnicos', ['Técnicos']], ['comercial', ['Comercial']], ['procesos', ['Procesos']],
-  ['marketing', ['Marketing']], ['servicios', ['Servicios']], ['compras', ['Compras y Comex']], ['cadista', ['Cadista']], ['rrhh', ['RRHH']], ['sgi', ['SGI']], ['io', ['Ingeniería']], ['pp', ['Procesos']]
+  ['marketing', ['Marketing']], ['servicios', ['Servicios']], ['compras', ['Compras']], ['comex', ['COMEX']], ['cadista', ['Cadista']], ['rrhh', ['RRHH']], ['sgi', ['SGI']], ['io', ['Ingeniería']], ['pp', ['Procesos']]
 ];
 function hallazgosAreaDesdeExcel(txt) {
   let n = hallazgosNorm(txt); if (!n) return '';
@@ -6016,7 +6111,7 @@ async function hallazgosSincPrevia() {
   out.innerHTML = '<p class="hint">Comparando el Excel con MAIA…</p>'; _hzSync = null;
   try {
     const filas = await hallazgosExcelFilas(), session = JSON.parse(localStorage.getItem('daia_session') || 'null');
-    const rs = await supaFetch(`/rest/v1/hallazgos?select=*&empresa=eq.${currentEmpresa}&ha_id=not.is.null&limit=5000`, { headers: { Authorization: 'Bearer ' + session.token } });
+    const rs = await supaFetch(`/rest/v1/hallazgos?select=*&empresa=eq.${currentEmpresa}&ha_row=not.is.null&limit=5000`, { headers: { Authorization: 'Bearer ' + session.token } });
     const maia = await rs.json(); if (!rs.ok || !Array.isArray(maia)) throw new Error('No se pudo leer lo que hay en MAIA.');
     const cuenta = {}; filas.forEach(x => { const k = x.ha_id.toUpperCase(); cuenta[k] = (cuenta[k] || 0) + 1; });
     const repetidos = Object.keys(cuenta).filter(k => cuenta[k] > 1), porId = {}; filas.forEach(x => { if (cuenta[x.ha_id.toUpperCase()] === 1) porId[x.ha_id.toUpperCase()] = x; });
@@ -6083,13 +6178,14 @@ function hallazgoEsDeArea(h, sector) {
   if (sector === 'Admin') return true;
   const lista = t => String(t || '').split(',').map(x => x.trim()).filter(x => x && !/^(no aplica|n\/a|na)$/i.test(x));
   let a = lista(h.area_responsable).concat(lista(h.area_responsable2)); if (!a.length) a = lista(h.area_asociada);
+  if (a.includes('Compras y Comex') && (sector === 'Compras' || sector === 'COMEX')) return true;   // los cargados cuando era una sola área
   return a.includes(sector) || a.includes(HALLAZGOS_TODAS);
 }
 async function hallazgosAbiertosCargar() {
   const session = JSON.parse(localStorage.getItem('daia_session') || 'null');
   const res = await supaFetch(`/rest/v1/hallazgos?select=*&empresa=eq.${currentEmpresa}&order=created_at.desc&limit=2000`, { headers: { Authorization: 'Bearer ' + session.token } });
   const rows = await res.json(); if (!res.ok || !Array.isArray(rows)) throw new Error('No se pudieron leer los hallazgos.');
-  return hallazgosVisibles(rows).filter(h => hallazgoAbierto(h) && !(h.estado === 'pendiente' && !h.ha_id));   // los borradores asignados que todavía nadie completó no cuentan
+  return hallazgosVisibles(rows).filter(h => hallazgoAbierto(h) && !(h.estado === 'pendiente' && !hallazgoEnExcel(h)));   // los borradores asignados que todavía nadie completó no cuentan
 }
 const hallazgosProximoVenc = h => [h.fecha_estimada && !h.fecha_ejecutada2 ? h.fecha_estimada : '', h.fecha_estimada_verificacion && !h.fecha_verificada ? h.fecha_estimada_verificacion : ''].filter(Boolean).sort()[0] || '9999-12-31';
 async function hallazgosAreaRender() {
@@ -6173,6 +6269,7 @@ async function renderHallazgos() {
   } catch(e) { miosEl.innerHTML = 'Error al cargar.'; }
 
   hallazgosAreaRender();
+  if (hallazgosVeConfirmar() && _hzNumerado !== currentEmpresa) hallazgosNumerarPendientes().then(n => { if (n) renderHallazgos(); });
   const isCoordSGI = hallazgosIsCoordSGI();
   const revCard = document.getElementById('hallazgos-revision-card');
   if (revCard) revCard.style.display = isCoordSGI ? 'block' : 'none';
@@ -6786,7 +6883,7 @@ async function audCrearHallazgosAuto(a) {
     const f = filas[i], campos = {};
     HALLAZGOS_FIELDS.forEach(c => { campos[c.key] = c.type === 'date' ? null : ''; });
     const body = Object.assign(campos, audHallazgoDatos(a, f), { empresa: a.empresa || currentEmpresa, creado_por: currentUser.id, creado_por_nombre: actor,
-      asignado_a: asig ? asig.id : null, asignado_a_nombre: asig ? (asig.nombre || asig.email) : null, asignado_a_email: asig ? (asig.email || null) : null, estado: asig ? 'pendiente' : 'completado' }, asig ? {} : { completado_at: new Date().toISOString() });
+      asignado_a: asig ? asig.id : null, asignado_a_nombre: asig ? (asig.nombre || asig.email) : null, asignado_a_email: asig ? (asig.email || null) : null, estado: asig ? 'pendiente' : 'completado', ha_id: await hallazgosSiguienteNumero() }, asig ? {} : { completado_at: new Date().toISOString() });
     const r = await supaFetch('/rest/v1/hallazgos', { method: 'POST', headers: audH({ Prefer: 'return=representation' }), body: JSON.stringify(body) });
     const rows = await r.json().catch(() => null);
     if (!r.ok || !rows || !rows.length) throw new Error(`No se pudo crear el hallazgo ${i + 1} de ${filas.length}: ${(rows && rows.message) || 'HTTP ' + r.status}`);
@@ -53397,7 +53494,8 @@ const SECTOR_TABS = {
   'Administración':    ['rend','viajes','hallazgos','auditorias','ooo','concil','cfg-rend','cfg-comercial','cfg-viajes','cfg-concil'],
   'Cadista':           ['rend','viajes','hallazgos','auditorias','ooo'],
   'Comercial':         ['rend','viajes','hallazgos','auditorias','ooo','clientes','stock','cotiz-precios','cotizaciones','cfg-comercial'],
-  'Compras y Comex':   ['rend','np-loc','np-int','viajes','hallazgos','auditorias','ooo','cfg-np-loc','cfg-np-int'],
+  'COMEX':             ['rend','np-loc','np-int','viajes','hallazgos','auditorias','ooo','cfg-np-loc','cfg-np-int'],
+  'Compras':           ['rend','np-loc','np-int','viajes','hallazgos','auditorias','ooo','cfg-np-loc','cfg-np-int'],
   'Dirección':         ['rend','viajes','hallazgos','auditorias','ooo'],
   'Ingeniería':        ['rend','viajes','hallazgos','auditorias','ooo'],
   'Marketing':         ['rend','viajes','hallazgos','auditorias','ooo'],
@@ -53419,7 +53517,7 @@ const USUARIO_TABS_EXTRA = [
   { palabras: ['karina', 'colace'], agregar: ['clientes', 'stock', 'cotiz-precios', 'cotizaciones', 'cfg-comercial'], quitar: ['mantenimiento'] }
 ];
 function tabsPermitidas() {
-  const base = (SECTOR_TABS[currentSector] || []).slice(), nom = procesosNormTxt((currentUser && currentUser.nombre) || '');
+  const base = (SECTOR_TABS[currentSector] || (currentSector === 'Compras y Comex' ? SECTOR_TABS.Compras : null) || []).slice(), nom = procesosNormTxt((currentUser && currentUser.nombre) || '');
   USUARIO_TABS_EXTRA.forEach(x => {
     if (!nom || !x.palabras.every(w => nom.includes(w))) return;
     x.agregar.forEach(t => { if (!base.includes(t)) base.push(t); });
@@ -53455,6 +53553,8 @@ function accesosAplicar(cfg) {
   if (cfg.sectores && !cfg.oooParaTodos) Object.keys(SECTOR_TABS).forEach(sec => { if (!SECTOR_TABS[sec].includes('ooo')) SECTOR_TABS[sec].push('ooo'); });
   // Auditorías es para todos los sectores (todos son áreas auditables): los accesos guardados antes de esta marca la suman a los que se habían quedado sin ella.
   if (cfg.sectores && !cfg.auditoriasParaTodos) Object.keys(SECTOR_TABS).forEach(sec => { if (!SECTOR_TABS[sec].includes('auditorias')) SECTOR_TABS[sec].push('auditorias'); });
+  // Compras y COMEX eran un solo sector: si la configuración guardada todavía lo trae, sus accesos pasan a los dos nuevos (salvo que ya los hayan editado) y el viejo deja de existir
+  if (SECTOR_TABS['Compras y Comex']) { const v = SECTOR_TABS['Compras y Comex']; ['Compras', 'COMEX'].forEach(n => { if (!(cfg.sectores && Object.prototype.hasOwnProperty.call(cfg.sectores, n))) SECTOR_TABS[n] = v.slice(); }); delete SECTOR_TABS['Compras y Comex']; }
   if (SECTOR_TABS.Admin && !SECTOR_TABS.Admin.includes('admin')) SECTOR_TABS.Admin.push('admin');   // Admin nunca se queda sin el panel de Admin
   ordenarClaves(SECTOR_TABS);
 }
