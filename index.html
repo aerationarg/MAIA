@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.9";
+  const APP_VERSION = "v.10";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -6212,7 +6212,8 @@ function hallazgoEsDeArea(h, sector) {
   if (sector === 'Admin') return true;
   const lista = t => String(t || '').split(',').map(x => x.trim()).filter(x => x && !/^(no aplica|n\/a|na)$/i.test(x));
   let a = lista(h.area_responsable).concat(lista(h.area_responsable2)); if (!a.length) a = lista(h.area_asociada);
-  if (a.includes('Compras y Comex') && (sector === 'Compras' || sector === 'COMEX')) return true;   // los cargados cuando era una sola área
+  if (a.includes('Compras y Comex') && (sector === 'Compras' || sector === 'COMEX')) return true;
+  if (a.some(x => (SECTORES_JUNTOS[x] || []).includes(sector))) return true;   // los cargados cuando era una sola área
   return a.includes(sector) || a.includes(HALLAZGOS_TODAS);
 }
 async function hallazgosAbiertosCargar() {
@@ -6432,7 +6433,7 @@ function audItemHtml(a) {
 }
 function audRender() {
   const el = document.getElementById('aud-root'); if (!el) return;
-  const mias = _audLista.filter(a => a.auditor_id === (currentUser && currentUser.id));
+  const mias = _audLista.filter(a => audEsAuditor(a, currentUser && currentUser.id));
   const pendMias = mias.filter(a => ['programada', 'en_curso', 'ajuste'].includes(a.estado));
   const hechasMias = mias.filter(a => !['programada', 'en_curso', 'ajuste'].includes(a.estado));
   const lista = (arr, vacio) => arr.length ? arr.map(audItemHtml).join('') : `<div class="empty">${vacio}</div>`;
@@ -6441,7 +6442,7 @@ function audRender() {
   const prog = audEsSGI() ? `<div class="card"><div class="card-label">Programar una auditoría</div>
     <button class="btn btn-primary" onclick="_audProgAbierta=!_audProgAbierta;audRender()">${_audProgAbierta ? '– Cancelar' : '+ Programar una auditoría'}</button>
     ${_audProgAbierta ? `<div style="margin-top:12px"><p class="hint" style="margin-top:0">Elegí quién audita y qué área auditan (por ejemplo, Compras audita a Ingeniería). Al programarla, quien audita y quien es auditado reciben un aviso en MAIA y por mail; el formulario F-SGI-38 se completa desde acá.</p>
-      <label>Auditor/a</label><select id="aud-p-auditor" style="margin-bottom:10px" onchange="audProgAviso()"><option value="">Seleccionar…</option>${perf.map(p => `<option value="${p.id}">${esc(p.nombre || p.email)}${p.sector ? ' — ' + esc(p.sector) : ''}</option>`).join('')}</select>
+      <label>Auditor/a (hasta 3 de la misma área)</label><select id="aud-p-auditor" style="margin-bottom:10px" onchange="audExtraRefrescar('aud-p-auditor');audProgAviso()"><option value="">Seleccionar…</option>${perf.map(p => `<option value="${p.id}">${esc(p.nombre || p.email)}${p.sector ? ' — ' + esc(p.sector) : ''}</option>`).join('')}</select>${audExtraHtml('aud-p-auditor')}
       <label>Área auditada</label><select id="aud-p-area" style="margin-bottom:10px" onchange="audProgAreaCambio()"><option value="">Seleccionar…</option>${areas.map(s => `<option>${esc(s)}</option>`).join('')}</select>
       <label>Responsable del área (auditado/a)</label><input id="aud-p-resp" list="aud-p-personas" autocomplete="off" placeholder="Se sugiere el coordinador del área" oninput="audProgAviso()" style="margin-bottom:4px" /><datalist id="aud-p-personas">${perf.map(p => `<option value="${esc(p.nombre || p.email)}"></option>`).join('')}</datalist><div class="hint" id="aud-p-aviso" style="margin:0 0 10px"></div>
       <label>Fecha prevista</label><input type="date" id="aud-p-fecha" style="margin-bottom:10px" />
@@ -6469,15 +6470,47 @@ function audProgAreaCambio() {
 }
 const audNorm = t => String(t || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase().replace(/\s+/g, ' ');
 const audPerfilPorNombre = n => { const t = audNorm(n); return t ? (_audPerf || []).find(p => audNorm(p.nombre || p.email) === t) || null : null; };
+// Varios auditores (hasta 3, de la misma área): el primero queda en auditor_id (todo lo viejo sigue andando), auditor_nombre junta los nombres y `auditores` (docs/auditorias_varios.sql) guarda la lista
+const AUD_MAX_AUDITORES = 3;
+const audAuditoresDe = a => { const l = Array.isArray(a && a.auditores) ? a.auditores.filter(x => x && x.id) : []; return l.length ? l : (a && a.auditor_id ? [{ id: a.auditor_id, nombre: a.auditor_nombre || '' }] : []); };
+const audEsAuditor = (a, uid) => !!uid && audAuditoresDe(a).some(x => x.id === uid);
+function audLeerAuditores(primero) {
+  const l = []; [primero, primero + '-2', primero + '-3'].forEach(i => { const id = (document.getElementById(i) || {}).value || '', p = id && (_audPerf || []).find(x => x.id === id); if (p && !l.includes(p)) l.push(p); });
+  return l;
+}
+// Los auditores 2 y 3 son opcionales y de la misma área que el primero
+function audExtraHtml(primero) {
+  const sel = n => `<select id="${primero}-${n}" style="width:auto;min-width:220px" onchange="audExtraRefrescar('${primero}')"><option value="">Elegí primero al auditor/a</option></select>`;
+  return `<div style="margin:0 0 10px"><div class="hint" style="margin:0 0 4px">Podés sumar hasta ${AUD_MAX_AUDITORES - 1} auditores/as más, de la misma área que el/la primero/a (opcional).</div><div style="display:flex;gap:8px;flex-wrap:wrap">${sel(2)}${sel(3)}</div></div>`;
+}
+function audExtraRefrescar(primero) {
+  const p1 = (_audPerf || []).find(p => p.id === ((document.getElementById(primero) || {}).value || '')), s2 = document.getElementById(primero + '-2'), s3 = document.getElementById(primero + '-3'); if (!s2 || !s3) return;
+  const o = p => `<option value="${p.id}">${esc(p.nombre || p.email)}</option>`, v2 = s2.value, v3 = s3.value;
+  const pool = excl => p1 ? (_audPerf || []).filter(p => p.sector === p1.sector && p.id !== p1.id && p.id !== excl) : [];
+  const llenar = (el, lista, actual) => { el.innerHTML = `<option value="">${p1 ? '— Sin otro auditor/a —' : 'Elegí primero al auditor/a'}</option>` + lista.map(o).join(''); el.value = lista.some(p => p.id === actual) ? actual : ''; };
+  llenar(s2, pool(v3), v2); llenar(s3, pool(s2.value), v3);
+}
+// Valida y arma los datos del auditor (o auditores) que se guardan en la auditoría. `prev` = la auditoría anterior, si se está reprogramando
+function audCuerpoAuditores(l, area, prev) {
+  if (!l.length) throw new Error('Elegí quién audita.');
+  if (l.length > AUD_MAX_AUDITORES) throw new Error(`Pueden ser hasta ${AUD_MAX_AUDITORES} auditores.`);
+  if (l.some(p => p.sector !== l[0].sector)) throw new Error('Los auditores tienen que ser de la misma área.');
+  const dentro = l.find(p => p.sector === area); if (dentro) throw new Error(`${dentro.nombre || 'La persona'} es del área ${area}: en una auditoría cruzada audita otra área.`);
+  const b = { auditor_id: l[0].id, auditor_nombre: l.map(p => p.nombre || p.email).join(', '), area_auditora: l[0].sector || null };
+  if (l.length > 1) b.auditores = l.map(p => ({ id: p.id, nombre: p.nombre || p.email }));
+  else if (prev && Array.isArray(prev.auditores) && prev.auditores.length) b.auditores = null;
+  return b;
+}
+const audErrAuditores = m => /auditores/i.test(String(m || '')) && /column|schema|columna/i.test(String(m || '')) ? 'Para programar con más de un auditor falta correr docs/auditorias_varios.sql en Supabase.' : m;
 // Auditado/a: la persona nombrada como "Responsable del área"; si ese texto no es de nadie de MAIA, quienes coordinan el área auditada
 function audAuditados(a) {
   const p = audPerfilPorNombre(a.responsable_area);
-  return (p ? [p] : (_audPerf || []).filter(x => x.sector === a.area_auditada && x.coordinador)).filter(x => x.id !== a.auditor_id);
+  return (p ? [p] : (_audPerf || []).filter(x => x.sector === a.area_auditada && x.coordinador)).filter(x => !audEsAuditor(a, x.id));
 }
 // Antes de programar se ve a quién le va a llegar el aviso como auditado/a
 function audProgAviso() {
   const el = document.getElementById('aud-p-aviso'); if (!el) return;
-  const v = id => (document.getElementById(id) || {}).value || '', a = { area_auditada: v('aud-p-area'), responsable_area: v('aud-p-resp'), auditor_id: v('aud-p-auditor') };
+  const v = id => (document.getElementById(id) || {}).value || '', a = { area_auditada: v('aud-p-area'), responsable_area: v('aud-p-resp'), auditor_id: v('aud-p-auditor'), auditores: audLeerAuditores('aud-p-auditor').map(p => ({ id: p.id })) };
   if (!a.area_auditada) { el.textContent = ''; return; }
   const l = audAuditados(a), escrito = a.responsable_area.trim() && !audPerfilPorNombre(a.responsable_area);
   el.textContent = l.length ? `Como auditado/a el aviso le llega a: ${l.map(p => p.nombre || p.email).join(', ')}${escrito ? ' (el nombre escrito no es de un usuario de MAIA, así que va a la coordinación del área)' : ''}.` : '⚠ No encontré a quién avisarle como auditado/a: elegí el nombre de la lista.';
@@ -6497,25 +6530,25 @@ function audChecklistNuevo() {
 }
 async function audProgramar() {
   const v = id => ((document.getElementById(id) || {}).value || '').trim(), st = 'aud-p-status';
-  const auditor = (_audPerf || []).find(p => p.id === v('aud-p-auditor')), area = v('aud-p-area');
+  const auditores = audLeerAuditores('aud-p-auditor'), auditor = auditores[0], area = v('aud-p-area');
   if (_audOcupado) return;
   if (!auditor) { showMsg(st, 'error', '✕ Elegí quién audita.'); return; }
   if (!area) { showMsg(st, 'error', '✕ Elegí el área auditada.'); return; }
-  if (auditor.sector === area) { showMsg(st, 'error', `✕ ${auditor.nombre || 'La persona'} es del área ${area}: en una auditoría cruzada audita otra área.`); return; }
+  let cuerpoAud; try { cuerpoAud = audCuerpoAuditores(auditores, area, null); } catch (e) { showMsg(st, 'error', '✕ ' + e.message); return; }
   const datos = { responsable_area: v('aud-p-resp') || null, fecha_prevista: v('aud-p-fecha') || null, alcance: v('aud-p-alcance') || null };
   try {
     _audOcupado = true;
     if (!(await audSeguirSinMail(st))) { showMsg(st, 'error', 'No se programó nada.'); return; }
     showMsg(st, 'loading', 'Programando…');
     await audCfgCargar();
-    const body = Object.assign({ empresa: currentEmpresa, area_auditada: area, area_auditora: auditor.sector || null, auditor_id: auditor.id, auditor_nombre: auditor.nombre || auditor.email, estado: 'programada', checklist: audChecklistNuevo(), programada_por_nombre: (currentUser && (currentUser.nombre || currentUser.email)) || null }, datos);
+    const body = Object.assign({ empresa: currentEmpresa, area_auditada: area, estado: 'programada', checklist: audChecklistNuevo(), programada_por_nombre: (currentUser && (currentUser.nombre || currentUser.email)) || null }, cuerpoAud, datos);
     const r = await supaFetch('/rest/v1/auditorias_internas', { method: 'POST', headers: audH({ Prefer: 'return=representation' }), body: JSON.stringify(body) });
     const rows = await r.json().catch(() => null);
-    if (!r.ok || !rows || !rows.length) throw new Error((rows && rows.message) || 'No se pudo guardar (¿se corrió el SQL docs/auditorias.sql?).');
-    logEvento('auditoria', rows[0].id, 'programada', `${auditor.nombre || auditor.email} audita a ${area}`);
+    if (!r.ok || !rows || !rows.length) throw new Error(audErrAuditores(rows && rows.message) || 'No se pudo guardar (¿se corrió el SQL docs/auditorias.sql?).');
+    logEvento('auditoria', rows[0].id, 'programada', `${cuerpoAud.auditor_nombre} audita a ${area}`);
     await audNotificar(rows[0]);
     showMsg(st, 'loading', 'Avisando por mail…'); const res = await audMailAsignacion(rows[0]);
-    _audProgAbierta = false; _audMsg = `✓ Auditoría programada: ${auditor.nombre || auditor.email} audita a ${area}. ${audTextoMail(res)}`;
+    _audProgAbierta = false; _audMsg = `✓ Auditoría programada: ${cuerpoAud.auditor_nombre} audita a ${area}. ${audTextoMail(res)}`;
     await audListar(); audRender();
     if (res.fallas.length) alert(_audMsg);
   } catch (e) { showMsg(st, 'error', '✕ ' + e.message); }
@@ -6524,14 +6557,14 @@ async function audProgramar() {
 
 // Avisos al asignar una auditoría: a quien audita y a quien es auditado
 function audDestinatarios(a) {
-  const aud = (_audPerf || []).find(x => x.id === a.auditor_id);
-  return (aud ? [{ p: aud, rol: 'auditor' }] : []).concat(audAuditados(a).map(p => ({ p, rol: 'auditado' })));
+  const auds = audAuditoresDe(a).map(x => (_audPerf || []).find(p => p.id === x.id)).filter(Boolean);
+  return auds.map(p => ({ p, rol: 'auditor' })).concat(audAuditados(a).map(p => ({ p, rol: 'auditado' })));
 }
 async function audNotificar(a) { // campanita
   const f = a.fecha_prevista ? ` (prevista para el ${audFecha(a.fecha_prevista)})` : '';
   for (const d of audDestinatarios(a)) {
     const audita = d.rol === 'auditor';
-    await notifCreate(d.p.id, audita ? 'Te asignaron una auditoría interna' : 'Auditoría interna programada a tu área', audita ? `Auditás el área ${a.area_auditada}${f}. Completá el formulario en Auditorías.` : `${a.auditor_nombre || 'Otra área'} va a auditar el área ${a.area_auditada}${f}.`, 'auditorias');
+    await notifCreate(d.p.id, audita ? 'Te asignaron una auditoría interna' : 'Auditoría interna programada a tu área', audita ? `Auditás el área ${a.area_auditada}${f}${audAuditoresDe(a).length > 1 ? ' junto a ' + audAuditoresDe(a).filter(x => x.id !== d.p.id).map(x => x.nombre).join(' y ') : ''}. Completá el formulario en Auditorías.` : `${a.auditor_nombre || 'Otra área'} va a auditar el área ${a.area_auditada}${f}.`, 'auditorias');
   }
 }
 // El mail sale de la cuenta Microsoft de quien programa. Nunca frena la programación: devuelve a quién salió y qué falló.
@@ -6568,7 +6601,7 @@ async function audReenviarMail() {
 async function audAbrirForm(id) {
   const a = _audLista.find(x => x.id === id); if (!a) return;
   _audAbierta = JSON.parse(JSON.stringify(a)); if (!Array.isArray(_audAbierta.checklist)) _audAbierta.checklist = [];
-  const mio = a.auditor_id === (currentUser && currentUser.id);
+  const mio = audEsAuditor(a, currentUser && currentUser.id);
   _audRevisa = audEsCoord() && a.estado === 'enviada';
   _audEdita = (mio && ['programada', 'en_curso', 'ajuste'].includes(a.estado)) || _audRevisa;
   _audMsg = ''; await audHzCargar(_audAbierta); audRender();
@@ -6741,7 +6774,7 @@ async function audRevisar(conforme) {
         extra += r.local ? ' ⚠ No hay carpeta de Calidad vinculada (Cfg Auditorías): se descargó el Word.' : ` PDF guardado en ${r.ruta}.`;
       } catch (e) { extra += ' ⚠ Quedó aprobada pero no se pudo guardar el PDF (' + e.message + '). Se reintenta con "Guardar los PDF pendientes".'; }
     }
-    if (a.auditor_id) await notifCreate(a.auditor_id, conforme ? 'Auditoría interna aprobada' : 'Auditoría interna: requiere ajuste', conforme ? `SGI aprobó tu auditoría al área ${a.area_auditada}.` : `SGI pidió ajustes en tu auditoría al área ${a.area_auditada}: ${com}`, 'auditorias');
+    for (const au of audAuditoresDe(a)) await notifCreate(au.id, conforme ? 'Auditoría interna aprobada' : 'Auditoría interna: requiere ajuste', conforme ? `SGI aprobó tu auditoría al área ${a.area_auditada}.` : `SGI pidió ajustes en tu auditoría al área ${a.area_auditada}: ${com}`, 'auditorias');
     _audAbierta = null; _audMsg = (conforme ? '✓ Auditoría aprobada.' : '✓ Se la devolviste al auditor con tu comentario.') + extra;
     await audListar(); audRender();
     if (extra.includes('⚠')) alert(_audMsg);
@@ -7020,7 +7053,7 @@ function audPlanHtml() {
       ada: `<select style="padding:4px 6px;font-size:12px;min-width:150px" onchange="audPlanCampo('${a.id}','area_auditada',this.value)">${optAreas(a.area_auditada)}</select>`
     } : { fecha: esc(audFecha(a.fecha_prevista || a.fecha)), ora: esc(a.area_auditora || '—'), ada: esc(a.area_auditada) };
     const acc = plan ? `<button class="btn btn-secondary btn-sm" onclick="_audAsignarId='${a.id}';audRender()">Asignar auditor y programar</button> <button class="remove-btn" onclick="audPlanQuitar('${a.id}')" title="Sacar del plan">&#x2715;</button>` : `<button class="btn btn-secondary btn-sm" onclick="audAbrirForm('${a.id}')">Abrir</button>`;
-    const asignar = _audAsignarId === a.id ? `<tr><td colspan="6" style="padding:8px 6px;background:var(--surface2)"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span style="font-size:13px">Auditor/a para ${esc(a.area_auditada)}:</span><select id="aud-as-${a.id}" style="width:auto;min-width:220px;padding:6px 8px;font-size:13px">${personas(a)}</select><button class="btn btn-primary btn-sm" onclick="audPlanProgramar('${a.id}')">✓ Programar</button><button class="btn btn-secondary btn-sm" onclick="_audAsignarId='';audRender()">Cancelar</button></div></td></tr>` : '';
+    const asignar = _audAsignarId === a.id ? `<tr><td colspan="6" style="padding:8px 6px;background:var(--surface2)"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span style="font-size:13px">Auditor/a para ${esc(a.area_auditada)}:</span><select id="aud-as-${a.id}" style="width:auto;min-width:220px;padding:6px 8px;font-size:13px" onchange="audExtraRefrescar('aud-as-${a.id}')">${personas(a)}</select>${audExtraHtml('aud-as-' + a.id)}<button class="btn btn-primary btn-sm" onclick="audPlanProgramar('${a.id}')">✓ Programar</button><button class="btn btn-secondary btn-sm" onclick="_audAsignarId='';audRender()">Cancelar</button></div></td></tr>` : '';
     return `<tr><td style="${td}">${celda.fecha}</td><td style="${td}">${celda.ora}</td><td style="${td}">${celda.ada}</td><td style="${td};font-size:13px">${esc(a.auditor_nombre || '—')}</td><td style="${td}"><span class="badge" style="background:${col};color:#fff">${esc(txt)}</span>${venc ? ' <span class="badge" style="background:#b3261e;color:#fff">Vencida</span>' : ''}</td><td style="${td};white-space:nowrap">${acc}</td></tr>${asignar}`;
   };
   const agregar = _audPlanAdd ? `<div style="border:1px solid var(--border);border-radius:8px;padding:10px;margin:10px 0"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end"><div><label>Área auditora</label><select id="aud-pa-ora" style="width:auto">${optAreas('')}</select></div><div><label>Área auditada</label><select id="aud-pa-ada" style="width:auto">${optAreas('')}</select></div><div><label>Fecha prevista</label><input type="date" id="aud-pa-fecha" style="width:auto" /></div><button class="btn btn-primary" onclick="audPlanAgregar()">✓ Agregar</button></div></div>` : '';
@@ -7061,16 +7094,16 @@ async function audPlanAgregar() {
 }
 // Pasa una auditoría planificada a programada: asigna la persona, arma el checklist y le avisa
 async function audPlanProgramar(id) {
-  const a = _audLista.find(x => x.id === id), st = 'aud-plan-status', pid = (document.getElementById('aud-as-' + id) || {}).value, p = (_audPerf || []).find(x => x.id === pid);
+  const a = _audLista.find(x => x.id === id), st = 'aud-plan-status', auditores = audLeerAuditores('aud-as-' + id), p = auditores[0];
   if (!a) return; if (!p) { showMsg(st, 'error', '✕ Elegí quién audita.'); return; }
-  if (p.sector === a.area_auditada) { showMsg(st, 'error', `✕ ${p.nombre || 'La persona'} es del área ${a.area_auditada}: en una auditoría cruzada audita otra área.`); return; }
+  let cuerpoAud; try { cuerpoAud = audCuerpoAuditores(auditores, a.area_auditada, a); } catch (e) { showMsg(st, 'error', '✕ ' + e.message); return; }
   if (_audOcupado) return;
   try {
     _audOcupado = true;
     if (!(await audSeguirSinMail(st))) { showMsg(st, 'error', 'No se programó nada.'); return; }
     showMsg(st, 'loading', 'Programando…'); await audCfgCargar();
     const coord = (_audPerf || []).filter(x => x.sector === a.area_auditada && x.coordinador);
-    const body = { auditor_id: p.id, auditor_nombre: p.nombre || p.email, area_auditora: p.sector || a.area_auditora, estado: 'programada', checklist: audChecklistNuevo(), updated_at: new Date().toISOString() };
+    const body = Object.assign({}, cuerpoAud, { area_auditora: p.sector || a.area_auditora, estado: 'programada', checklist: audChecklistNuevo(), updated_at: new Date().toISOString() });
     if (!a.responsable_area && coord.length === 1) body.responsable_area = coord[0].nombre || coord[0].email;
     const filaProg = await audPatch(id, body);
     logEvento('auditoria', id, 'programada', `${body.auditor_nombre} audita a ${a.area_auditada} (plan ${_audPlanAnio})`);
@@ -7079,7 +7112,7 @@ async function audPlanProgramar(id) {
     _audAsignarId = ''; _audMsg = `✓ Auditoría programada: ${body.auditor_nombre} audita a ${a.area_auditada}. ${audTextoMail(res)}`;
     await audListar(); audRender();
     if (res.fallas.length) alert(_audMsg);
-  } catch (e) { showMsg(st, 'error', '✕ ' + e.message); }
+  } catch (e) { showMsg(st, 'error', '✕ ' + audErrAuditores(e.message)); }
   finally { _audOcupado = false; }
 }
 function audPlanBloques() {
@@ -53574,7 +53607,8 @@ const USUARIO_TABS_EXTRA = [
   { palabras: ['karina', 'colace'], agregar: ['clientes', 'stock', 'cotiz-precios', 'cotizaciones', 'cfg-comercial'], quitar: ['mantenimiento'] }
 ];
 function tabsPermitidas() {
-  const base = (SECTOR_TABS[currentSector] || (currentSector === 'Compras y Comex' ? SECTOR_TABS.Compras : null) || []).slice(), nom = procesosNormTxt((currentUser && currentUser.nombre) || '');
+  const juntos = SECTORES_JUNTOS[currentSector] ? [...new Set([].concat(...SECTORES_JUNTOS[currentSector].map(x => SECTOR_TABS[x] || [])))] : null;   // quien sigue con el área vieja ve lo de las áreas en que se separó
+  const base = (SECTOR_TABS[currentSector] || juntos || (currentSector === 'Compras y Comex' ? SECTOR_TABS.Compras : null) || []).slice(), nom = procesosNormTxt((currentUser && currentUser.nombre) || '');
   USUARIO_TABS_EXTRA.forEach(x => {
     if (!nom || !x.palabras.every(w => nom.includes(w))) return;
     x.agregar.forEach(t => { if (!base.includes(t)) base.push(t); });
@@ -53590,6 +53624,7 @@ const ACCESOS_ORIGINAL = { sectores: JSON.parse(JSON.stringify(SECTOR_TABS)), us
 let _accEdit = null, _accEliminados = [];
 // Sectores del sistema: el código se apoya en ellos (panel Admin, aprobaciones de Hallazgos y de Fuera de oficina). No se renombran ni se eliminan.
 const SECTORES_PROTEGIDOS = ['Admin', 'SGI', 'RRHH'];
+const SECTORES_SEPARADOS = ['Procesos', 'Comercial', 'Marketing'], SECTORES_JUNTOS = {};   // áreas viejas que juntaban estas tres → qué áreas son hoy
 const SECTORES_BASE = ['rend', 'viajes', 'hallazgos', 'auditorias', 'ooo'];   // lo que ve un sector nuevo si no se parte de los accesos de otro
 function accesosAplicar(cfg) {
   // app_config.value puede ser de tipo texto: en ese caso la configuración vuelve como string JSON y hay que leerla (antes se descartaba y siempre valían los accesos del código)
@@ -53612,6 +53647,14 @@ function accesosAplicar(cfg) {
   if (cfg.sectores && !cfg.auditoriasParaTodos) Object.keys(SECTOR_TABS).forEach(sec => { if (!SECTOR_TABS[sec].includes('auditorias')) SECTOR_TABS[sec].push('auditorias'); });
   // Compras y COMEX eran un solo sector: si la configuración guardada todavía lo trae, sus accesos pasan a los dos nuevos (salvo que ya los hayan editado) y el viejo deja de existir
   if (SECTOR_TABS['Compras y Comex']) { const v = SECTOR_TABS['Compras y Comex']; ['Compras', 'COMEX'].forEach(n => { if (!(cfg.sectores && Object.prototype.hasOwnProperty.call(cfg.sectores, n))) SECTOR_TABS[n] = v.slice(); }); delete SECTOR_TABS['Compras y Comex']; }
+  // Áreas que alguna vez se crearon juntas (ej. "Comercial, Procesos y Marketing"): se separan en Comercial, Procesos y Marketing, cada una con los accesos del área junta (salvo que ya tenga los propios)
+  Object.keys(SECTOR_TABS).forEach(k => {
+    const n = procesosNormTxt(k), partes = SECTORES_SEPARADOS.filter(x => n.includes(procesosNormTxt(x)));
+    if (partes.length < 2 || SECTORES_SEPARADOS.includes(k)) return;
+    const v = SECTOR_TABS[k]; SECTORES_JUNTOS[k] = partes;
+    partes.forEach(x => { if (!(cfg.sectores && Object.prototype.hasOwnProperty.call(cfg.sectores, x))) SECTOR_TABS[x] = v.slice(); });
+    delete SECTOR_TABS[k];
+  });
   if (SECTOR_TABS.Admin && !SECTOR_TABS.Admin.includes('admin')) SECTOR_TABS.Admin.push('admin');   // Admin nunca se queda sin el panel de Admin
   ordenarClaves(SECTOR_TABS);
 }
@@ -54824,7 +54867,7 @@ function oooConsultarSobre(id) {
 async function oooConsultaAvisar(aRRHH, userId, titulo, cuerpo) {
   try {
     const cfg = await oooCfgCargar(), perf = await oooPerfiles();
-    await oooAvisar((aRRHH ? oooRRHHCoordPerfiles(perf, cfg) : perf.filter(p => p.id === userId)).filter(p => p.id !== currentUser.id), titulo, cuerpo);
+    await oooAvisar((aRRHH ? oooRRHHPerfiles(perf, cfg) : perf.filter(p => p.id === userId)).filter(p => p.id !== currentUser.id), titulo, cuerpo);   // las consultas llegan a todo RR.HH., no solo a quien coordina
   } catch (e) { console.warn('No se pudo avisar la consulta:', e.message); }
 }
 async function oooConsultaNueva(texto, sol) {
@@ -56643,12 +56686,14 @@ async function notifLoadAuditoriasLive() {
   if (!session?.token || !currentUser?.id) return [];
   try {
     const hoy = new Date().toISOString().slice(0, 10), esSGI = currentSector === 'SGI';
-    const res = await supaFetch(`/rest/v1/auditorias_internas?select=id,area_auditada,area_auditora,auditor_id,auditor_nombre,fecha_prevista,estado&empresa=eq.${currentEmpresa}&estado=in.(planificada,programada,en_curso,ajuste)&fecha_prevista=lt.${hoy}&order=fecha_prevista.asc`, {headers:{Authorization:'Bearer '+session.token}});
+    const consulta = cols => supaFetch(`/rest/v1/auditorias_internas?select=${cols}&empresa=eq.${currentEmpresa}&estado=in.(planificada,programada,en_curso,ajuste)&fecha_prevista=lt.${hoy}&order=fecha_prevista.asc`, {headers:{Authorization:'Bearer '+session.token}});
+    let res = await consulta('id,area_auditada,area_auditora,auditor_id,auditor_nombre,auditores,fecha_prevista,estado');
+    if (!res.ok) res = await consulta('id,area_auditada,area_auditora,auditor_id,auditor_nombre,fecha_prevista,estado');   // sin la columna de varios auditores
     const rows = await res.json(); if (!res.ok || !Array.isArray(rows)) return [];
     const f = iso => { const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]}` : ''; };
     const items = [];
     rows.forEach(a => {
-      const mia = a.auditor_id === currentUser.id, creado = a.fecha_prevista + 'T00:00:00';
+      const mia = audEsAuditor(a, currentUser.id), creado = a.fecha_prevista + 'T00:00:00';
       if (mia) items.push({ id: 'aud-venc-' + a.id, live: true, leida: false, seccion: 'auditorias', created_at: creado, titulo: 'Auditoría interna vencida', cuerpo: `Tu auditoría al área ${a.area_auditada} estaba prevista para el ${f(a.fecha_prevista)}${a.estado === 'ajuste' ? ' y SGI pidió ajustes' : ''}. Completala y enviala.` });
       else if (esSGI) items.push({ id: 'aud-venc-sgi-' + a.id, live: true, leida: false, seccion: 'auditorias', created_at: creado, titulo: 'Auditoría interna vencida', cuerpo: a.auditor_id ? `${a.auditor_nombre || 'El auditor'} no envió la auditoría al área ${a.area_auditada} (prevista para el ${f(a.fecha_prevista)}).` : `La auditoría planificada de ${a.area_auditora || 'un área'} a ${a.area_auditada} (${f(a.fecha_prevista)}) sigue sin auditor asignado.` });
     });
