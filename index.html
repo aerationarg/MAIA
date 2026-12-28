@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.1";
+  const APP_VERSION = "v.2";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -12543,7 +12543,7 @@ function procesosStep2BuildModel(ws) {
   return model;
 }
 
-// ═══ Procesos IA · planilla PIA 4 (la del equipo de Procesos, con tren y filas que no aplican) ═══
+// ═══ Procesos IA · planilla PIA 4 y 5 (la del equipo de Procesos, con tren y filas que no aplican; la 5 admite hasta 4 efluentes) ═══
 // Se reconoce por la marca en 'Bases de diseño'!AX1. Cada hoja trae en la columna AZ un 1 (la fila va) o un 0 (no aplica con lo elegido)
 // y en AW las opciones de cada selector. MAIA le pasa a 'Bases de diseño' el tren y los datos del Paso 1: eso NO se guarda, se rearma cada vez.
 const PROC_PIA_AUX = ['Bases de diseño', 'Balance', 'Industrias', 'Lecciones', 'Listas'];
@@ -12553,7 +12553,7 @@ const PROC_PIA_TREN = 12;
 function procesosEsPlanillaPIA(wb) {
   wb = wb || (procesosStep2State && procesosStep2State.workbook);
   const b = wb && wb.Sheets && wb.Sheets['Bases de diseño'];
-  return !!(b && b.AX1 && b.AX1.v === 'MAIA-PIA4');
+  return !!(b && b.AX1 && /^MAIA-PIA[45]$/.test(b.AX1.v));
 }
 // Valor de una columna oculta (AW, AZ) en la fila de una celda de la hoja
 function procesosPIAColumna(nombre, c, letra) {
@@ -12591,6 +12591,22 @@ function procesosPIAPlan(p) {
   });
   const bases = {};
   const ws = st.workbook.Sheets['Bases de diseño'], ref = XLSX.utils.decode_range(ws['!ref']);
+  const v5 = !!(ws.AX1 && ws.AX1.v === 'MAIA-PIA5');
+  // Con la 5 cada efluente va en su columna (B:E) y entra en la primera unidad del tren que lo tenga asignado
+  const COLS = ['B', 'C', 'D', 'E'];
+  const efluentes = !v5 ? [corr] : corr.length <= 4 ? corr.map(c => [c]) : corr.slice(0, 3).map(c => [c]).concat([corr.slice(3)]);
+  const asignadas = n => ((hojas[n] || {}).corrientesAsignadas || []).filter(x => corr.some(c => c.nombre === x));
+  const entra = efluentes.map(g => { const i = filas.findIndex(f => asignadas(f.n).some(x => g.some(c => c.nombre === x))); return i < 0 ? 1 : i + 1; });
+  if (v5) {
+    const llega = [];   // efluentes que pasan por cada renglón
+    columnas.forEach(col => {
+      const is = col.map(n => filas.findIndex(f => f.n === n)).filter(i => i >= 0);
+      const traen = i => [filas[i].d, filas[i].e].filter(Boolean).flatMap(x => llega[x - 1] || []);
+      const sigue = i => asignadas(filas[i].n).some(x => traen(i).includes(x));
+      is.forEach(i => { if (is.length > 1 && asignadas(filas[i].n).length && !sigue(i) && is.some(sigue)) { filas[i].d = 0; filas[i].e = null; } });
+      is.forEach(i => { llega[i] = [...new Set(traen(i).concat(efluentes.flatMap((g, k) => entra[k] === i + 1 ? g.map(c => c.nombre) : [])))]; });
+    });
+  }
   const texto = (r, c) => { const x = ws[XLSX.utils.encode_cell({ r, c })]; return x && x.v != null ? String(x.v) : ''; };
   let filaTren = -1; const porRotulo = [];
   let seccion = '';
@@ -12600,25 +12616,34 @@ function procesosPIAPlan(p) {
     if (a === 'Renglón' && texto(r, 1) === 'Unidad') filaTren = r + 1;
     if (a) porRotulo.push({ r, t: procesosNormTxt(a), seccion });
   }
-  const poner = (re, valor, sec) => { const f = porRotulo.find(x => re.test(x.t) && (!sec || x.seccion === sec)); if (f && valor != null && valor !== '') bases['B' + (f.r + 1)] = valor; };
+  const poner = (re, valor, sec, col) => { const f = porRotulo.find(x => re.test(x.t) && (!sec || x.seccion === sec)); if (f && valor != null && valor !== '') bases[(col || 'B') + (f.r + 1)] = valor; };
   if (filaTren >= 0) for (let i = 0; i < PROC_PIA_TREN; i++) {
     const f = filas[i], r = filaTren + i + 1;
-    bases['B' + r] = f ? f.b : null; bases['C' + r] = null; bases['D' + r] = f ? f.d : null; bases['E' + r] = f ? f.e : null; bases['F' + r] = null;
+    const [par, de, y, pct] = v5 ? ['G', 'H', 'I', 'J'] : ['C', 'D', 'E', 'F'];
+    bases['B' + r] = f ? f.b : null; bases[par + r] = null; bases[de + r] = f ? f.d : null; bases[y + r] = f ? f.e : null; bases[pct + r] = null;
   }
   const cuantas = b => (dd.orden || []).filter(n => hojas[n] && base(n) === b).length;
-  const lodo = (re, valor, n) => { const f = porRotulo.find(x => re.test(x.t)); if (f) { bases['B' + (f.r + 1)] = valor; bases['C' + (f.r + 1)] = n || null; } };
+  const colPar = v5 ? 'G' : 'C';
+  const lodo = (re, valor, n) => { const f = porRotulo.find(x => re.test(x.t)); if (f) { bases['B' + (f.r + 1)] = valor; bases[colPar + (f.r + 1)] = n || null; } };
   lodo(/digestor de lodos/, cuantas('Digestor') ? 'Sí' : 'No', cuantas('Digestor'));
-  { const f = porRotulo.find(x => /^deshidratacion \(?equipo/.test(x.t)); if (f) bases['C' + (f.r + 1)] = cuantas('Deshidratación') || null; }
+  { const f = porRotulo.find(x => /^deshidratacion \(?equipo/.test(x.t)); if (f) bases[colPar + (f.r + 1)] = cuantas('Deshidratación') || null; }
   // datos del Paso 1
   const campo = (c, re) => Object.entries(c.campos || {}).find(([k, v]) => v && typeof v === 'object' && re.test(procesosNormTxt(k)));
   const caudalDe = c => { const e = Object.entries(c.campos || {}).find(([k, v]) => v && typeof v === 'object' && /caudal|^q\b/.test(procesosNormTxt(k)) && !/pico|maximo|max\b|minimo|horario/.test(procesosNormTxt(k)) && procesosNumeroDe(v.valor) != null); return e ? procesosCaudalM3d(procesosNumeroDe(e[1].valor), e[1].unidad) : null; };
-  const caudales = corr.map(caudalDe), qTot = caudales.reduce((a, x) => a + (x || 0), 0), todos = caudales.length > 0 && caudales.every(x => x > 0);
-  if (todos) { poner(/^como se calcula el caudal/, 'Dato directo'); poner(/^caudal diario informado/, qTot); }
   const aMg = (v, u) => /^g l/.test(procesosNormTxt(u)) ? v * 1000 : v;
+  if (v5 && corr.length) poner(/^1 efluentes/, efluentes.length);
+  efluentes.forEach((grupo, k) => {
+    const col = COLS[k];
+    const caudales = grupo.map(caudalDe), qTot = caudales.reduce((a, x) => a + (x || 0), 0), todos = caudales.length > 0 && caudales.every(x => x > 0);
+    if (todos) { poner(/^como se calcula el caudal/, 'Dato directo', null, col); poner(/^caudal diario informado/, qTot, null, col); }
+    if (v5) { const f = porRotulo.find(x => /^entra al tren/.test(x.t)); if (f) bases[col + (f.r + 1)] = entra[k] > 1 ? entra[k] : null; }
+    PROC_BASES_PARAMS.forEach(([fila, enPaso1]) => {
+      const datos = grupo.map((c, i) => { const e = campo(c, enPaso1), v = e ? procesosNumeroDe(e[1].valor) : null; return v == null ? null : { v: aMg(v, e[1].unidad), q: caudales[i] }; }).filter(Boolean);
+      if (datos.length && grupo.length === 1) poner(fila, datos[0].v, '3', col);
+      else if (datos.length && datos.length === grupo.length && todos && !fila.test('ph')) poner(fila, datos.reduce((a, x) => a + x.v * x.q, 0) / qTot, '3', col);
+    });
+  });
   PROC_BASES_PARAMS.forEach(([fila, enPaso1]) => {
-    const datos = corr.map((c, i) => { const e = campo(c, enPaso1), v = e ? procesosNumeroDe(e[1].valor) : null; return v == null ? null : { v: aMg(v, e[1].unidad), q: caudales[i] }; }).filter(Boolean);
-    if (datos.length && corr.length === 1) poner(fila, datos[0].v, '3');
-    else if (datos.length && datos.length === corr.length && todos && !fila.test('ph')) poner(fila, datos.reduce((a, x) => a + x.v * x.q, 0) / qTot, '3');
     const lim = corr.map(c => { const e = campo(c, enPaso1), v = e ? procesosNumeroDe(e[1].limite_normativo) : null; return v == null ? null : aMg(v, e[1].unidad); }).filter(v => v != null);
     if (lim.length) poner(fila, Math.min(...lim), '4');
   });
