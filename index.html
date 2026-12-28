@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.0";
+  const APP_VERSION = "v.1";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -12543,6 +12543,117 @@ function procesosStep2BuildModel(ws) {
   return model;
 }
 
+// ═══ Procesos IA · planilla PIA 4 (la del equipo de Procesos, con tren y filas que no aplican) ═══
+// Se reconoce por la marca en 'Bases de diseño'!AX1. Cada hoja trae en la columna AZ un 1 (la fila va) o un 0 (no aplica con lo elegido)
+// y en AW las opciones de cada selector. MAIA le pasa a 'Bases de diseño' el tren y los datos del Paso 1: eso NO se guarda, se rearma cada vez.
+const PROC_PIA_AUX = ['Bases de diseño', 'Balance', 'Industrias', 'Lecciones', 'Listas'];
+const PROC_PIA_DE_APOYO = ['Requerimiento de aire', 'Químicos', 'Lodos', 'Nutrientes', 'Digestor', 'Deshidratación'];
+const PROC_PIA_AUTO = /^(renglon del tren|reactor que se calcula)/;   // filas que completa MAIA sola
+const PROC_PIA_TREN = 12;
+function procesosEsPlanillaPIA(wb) {
+  wb = wb || (procesosStep2State && procesosStep2State.workbook);
+  const b = wb && wb.Sheets && wb.Sheets['Bases de diseño'];
+  return !!(b && b.AX1 && b.AX1.v === 'MAIA-PIA4');
+}
+// Valor de una columna oculta (AW, AZ) en la fila de una celda de la hoja
+function procesosPIAColumna(nombre, c, letra) {
+  const model = procesosStep2State.hojaModels[nombre], col = XLSX.utils.decode_col(letra) - (model.c0 || 0);
+  return procesosStep2GetHF(nombre).getCellValue({ sheet: 0, row: c.row, col });
+}
+function procesosPIAFilasNoAplican(nombre) {
+  const out = new Set(); if (!procesosEsPlanillaPIA()) return out;
+  let model = null; try { procesosStep2GetHF(nombre); model = procesosStep2State.hojaModels[nombre]; } catch (e) { return out; }
+  if (!model) return out;
+  model.cells.forEach(c => { if (!c.extra && (PROC_PIA_AUTO.test(procesosNormTxt(c.label)) || procesosPIAColumna(nombre, c, 'AZ') === 0)) out.add(c.ref); });
+  return out;
+}
+function procesosPIAOpciones(nombre, c) {
+  if (c.extra || !procesosEsPlanillaPIA()) return null;
+  const v = procesosPIAColumna(nombre, c, 'AW');
+  return typeof v === 'string' && v.includes('|') ? v.split('|') : null;
+}
+// Qué hay que escribir en la planilla según el proyecto: el tren en 'Bases de diseño' (unidad, paralelo, de dónde recibe) y los datos del Paso 1
+function procesosPIAPlan(p) {
+  const st = procesosStep2State, dd = p.diseno_data || {}, hojas = dd.hojas || {}, info = p.info_cliente || {}, corr = info.corrientes || [];
+  const base = n => (hojas[n] || {}).hojaBase || n;
+  const unidades = (dd.orden || []).filter(n => hojas[n] && hojas[n].tipo !== 'auxiliar' && hojas[n].linea !== 'lodos' && !PROC_PIA_AUX.includes(base(n)) && !PROC_PIA_DE_APOYO.includes(base(n)));
+  const set = procesosGruposParalelo(p), columnas = procesosColumnasParalelo(unidades, n => procesosParaleloId(p, n, set));
+  const filas = [], filaDe = {}; let previa = [];
+  columnas.forEach(col => {
+    const pares = previa.length ? procesosParesColumnas(previa, col) : [];
+    col.forEach(n => {
+      if (filas.length >= PROC_PIA_TREN) return;
+      const de = pares.filter(x => x[1] === n).map(x => filaDe[x[0]]).filter(Boolean);
+      filas.push({ n, b: base(n), d: de[0] || 0, e: de[1] || null });
+      filaDe[n] = filas.length;
+    });
+    previa = col.filter(n => filaDe[n]);
+  });
+  const bases = {};
+  const ws = st.workbook.Sheets['Bases de diseño'], ref = XLSX.utils.decode_range(ws['!ref']);
+  const texto = (r, c) => { const x = ws[XLSX.utils.encode_cell({ r, c })]; return x && x.v != null ? String(x.v) : ''; };
+  let filaTren = -1; const porRotulo = [];
+  let seccion = '';
+  for (let r = 0; r <= Math.min(ref.e.r, 150); r++) {
+    const a = texto(r, 0).trim(), m = /^(\d)\)/.exec(a);
+    if (m) seccion = m[1];
+    if (a === 'Renglón' && texto(r, 1) === 'Unidad') filaTren = r + 1;
+    if (a) porRotulo.push({ r, t: procesosNormTxt(a), seccion });
+  }
+  const poner = (re, valor, sec) => { const f = porRotulo.find(x => re.test(x.t) && (!sec || x.seccion === sec)); if (f && valor != null && valor !== '') bases['B' + (f.r + 1)] = valor; };
+  if (filaTren >= 0) for (let i = 0; i < PROC_PIA_TREN; i++) {
+    const f = filas[i], r = filaTren + i + 1;
+    bases['B' + r] = f ? f.b : null; bases['C' + r] = null; bases['D' + r] = f ? f.d : null; bases['E' + r] = f ? f.e : null; bases['F' + r] = null;
+  }
+  const cuantas = b => (dd.orden || []).filter(n => hojas[n] && base(n) === b).length;
+  const lodo = (re, valor, n) => { const f = porRotulo.find(x => re.test(x.t)); if (f) { bases['B' + (f.r + 1)] = valor; bases['C' + (f.r + 1)] = n || null; } };
+  lodo(/digestor de lodos/, cuantas('Digestor') ? 'Sí' : 'No', cuantas('Digestor'));
+  { const f = porRotulo.find(x => /^deshidratacion \(?equipo/.test(x.t)); if (f) bases['C' + (f.r + 1)] = cuantas('Deshidratación') || null; }
+  // datos del Paso 1
+  const campo = (c, re) => Object.entries(c.campos || {}).find(([k, v]) => v && typeof v === 'object' && re.test(procesosNormTxt(k)));
+  const caudalDe = c => { const e = Object.entries(c.campos || {}).find(([k, v]) => v && typeof v === 'object' && /caudal|^q\b/.test(procesosNormTxt(k)) && !/pico|maximo|max\b|minimo|horario/.test(procesosNormTxt(k)) && procesosNumeroDe(v.valor) != null); return e ? procesosCaudalM3d(procesosNumeroDe(e[1].valor), e[1].unidad) : null; };
+  const caudales = corr.map(caudalDe), qTot = caudales.reduce((a, x) => a + (x || 0), 0), todos = caudales.length > 0 && caudales.every(x => x > 0);
+  if (todos) { poner(/^como se calcula el caudal/, 'Dato directo'); poner(/^caudal diario informado/, qTot); }
+  const aMg = (v, u) => /^g l/.test(procesosNormTxt(u)) ? v * 1000 : v;
+  PROC_BASES_PARAMS.forEach(([fila, enPaso1]) => {
+    const datos = corr.map((c, i) => { const e = campo(c, enPaso1), v = e ? procesosNumeroDe(e[1].valor) : null; return v == null ? null : { v: aMg(v, e[1].unidad), q: caudales[i] }; }).filter(Boolean);
+    if (datos.length && corr.length === 1) poner(fila, datos[0].v, '3');
+    else if (datos.length && datos.length === corr.length && todos && !fila.test('ph')) poner(fila, datos.reduce((a, x) => a + x.v * x.q, 0) / qTot, '3');
+    const lim = corr.map(c => { const e = campo(c, enPaso1), v = e ? procesosNumeroDe(e[1].limite_normativo) : null; return v == null ? null : aMg(v, e[1].unidad); }).filter(v => v != null);
+    if (lim.length) poner(fila, Math.min(...lim), '4');
+  });
+  return { bases, renglones: Object.fromEntries(filas.map((f, i) => [f.n, i + 1])), formas: Object.fromEntries(Object.keys(hojas).filter(n => hojas[n] && hojas[n].geometria).map(n => [n, hojas[n].geometria])) };
+}
+// Pasa el plan a la planilla cargada. Barato si nada cambió desde la última vez.
+function procesosPIARevisar() {
+  const st = procesosStep2State, p = procesosCurrentProyecto, hf = st.hfShared;
+  if (!hf || !p || st.piaOcupado || !procesosEsPlanillaPIA()) return;
+  const hojasHf = Object.keys(st.sheetIndex).length;
+  if (st.piaHf === hf && st.piaDd === p.diseno_data && st.piaInfo === p.info_cliente && st.piaHojas === hojasHf) return;
+  st.piaOcupado = true;
+  try {
+    const plan = procesosPIAPlan(p), idB = st.sheetIndex['Bases de diseño'];
+    const poner = (sheet, row, col, v) => { if (row < 0 || col < 0) return; const antes = hf.getCellValue({ sheet, row, col }); if (antes !== v) hf.setCellContents({ sheet, row, col }, [[v]]); };
+    if (idB != null) {
+      const mB = st.hojaModels['Bases de diseño'];
+      Object.entries(plan.bases).forEach(([a1, v]) => { const a = XLSX.utils.decode_cell(a1); poner(idB, a.r - (mB.r0 || 0), a.c - (mB.c0 || 0), v); });
+    }
+    const valores = (p.diseno_data || {}).hojas || {};
+    Object.keys(st.sheetIndex).forEach(n => {
+      const model = st.hojaModels[n], idx = st.sheetIndex[n]; if (!model || idx == null || PROC_PIA_AUX.includes(n)) return;
+      const guardado = (valores[n] || {}).valores || {};
+      model.cells.forEach(c => {
+        if (c.extra) return;
+        const t = procesosNormTxt(c.label);
+        if (PROC_PIA_AUTO.test(t)) poner(idx, c.row, c.col, plan.renglones[n] || null);
+        else if (/^forma del/.test(t) && plan.formas[n] && guardado[c.ref] === undefined) poner(idx, c.row, c.col, plan.formas[n] === 'circular' ? 'Circular' : 'Rectangular');
+      });
+    });
+    Object.assign(st, { piaHf: hf, piaDd: p.diseno_data, piaInfo: p.info_cliente, piaHojas: hojasHf });
+  } catch (e) { console.warn('No se pudo pasar el tren a la planilla:', e.message); }
+  finally { st.piaOcupado = false; }
+}
+
 // Una sola instancia de HyperFormula con TODAS las hojas del libro (no una por
 // hoja) — así las fórmulas que cruzan de hoja (ej. ='Bases de diseño'!B5) se
 // resuelven igual que en Excel, en vez de dar #REF!. Se arma una sola vez y se
@@ -12616,7 +12727,7 @@ function procesosStep2ValorGuardable(v) {
 // la hoja base), y se le reaplican los valores ya guardados de ESA instancia.
 function procesosStep2GetHF(nombreHoja) {
   const st = procesosStep2State;
-  if (st.hfInstances[nombreHoja]) return st.hfInstances[nombreHoja];
+  if (st.hfInstances[nombreHoja]) { procesosPIARevisar(); return st.hfInstances[nombreHoja]; }
   const sharedHf = procesosStep2GetSharedHF();
   let idx = st.sheetIndex[nombreHoja];
   if (idx == null) {
@@ -12658,6 +12769,7 @@ function procesosStep2GetHF(nombreHoja) {
     setCellContents: (addr, data) => sharedHf.setCellContents({ sheet: idx, row: addr.row, col: addr.col }, data),
   };
   st.hfInstances[nombreHoja] = wrapper;
+  procesosPIARevisar();
   return wrapper;
 }
 
@@ -13114,7 +13226,7 @@ async function procesosStep2CargarPlanilla(forzarSugerencia) {
 // MAIA guarda los valores de cada proyecto POR CELDA. Por eso cada proyecto recuerda con qué planilla se armó (diseno_data.planilla) y la sigue usando aunque después se cambie
 // la planilla para proyectos nuevos. En Cfg Procesos IA se elige cuál es la "planilla para proyectos nuevos". La que estaba al estrenar esto queda como "anterior": es la de los proyectos ya empezados.
 const PROCESOS_HOJAS_NO_UNIDAD = ['Guía', 'Cambios', 'Alfa-Beta', 'Coeficientes cinéticos', 'Dotaciones', 'Cloacal'];
-const procesosEsHojaUnidad = n => !PROCESOS_HOJAS_NO_UNIDAD.includes(n) && !(PROC_V2_AUX.includes(n) && procesosEsPlanillaV2());
+const procesosEsHojaUnidad = n => !PROCESOS_HOJAS_NO_UNIDAD.includes(n) && !(PROC_V2_AUX.includes(n) && procesosEsPlanillaV2()) && !(PROC_PIA_AUX.includes(n) && procesosEsPlanillaPIA());
 const procesosPlanillaClave = () => 'procesos_planillas_' + currentEmpresa + '_cfg';   // (no termina en _SAS: no se hereda de AA)
 const procesosPlanillaRef = d => ({ id: d.id || null, site_id: d.site_id, item_id: d.item_id, nombre: d.nombre || 'Planilla' });
 async function procesosPlanillasCfg(docs) {
@@ -14180,6 +14292,10 @@ async function procesosEquiposConfirmar(nombre) {
 const procesosCeldaForma = model => model && model.cells.find(c => /^forma 1 rectangular/.test(procesosNormTxt(c.label)));
 async function procesosUnidadForma(nombre, geo) {
   await procesosUnidadGuardar(nombre, h => { h.geometria = h.material === 'equipo' ? null : (geo || null); });
+  if (procesosEsPlanillaPIA() && (geo === 'rectangular' || geo === 'circular')) {
+    const m = procesosStep2State.hojaModels[nombre], f = m && m.cells.find(x => /^forma del/.test(procesosNormTxt(x.label)));
+    if (f) await procesosStep2SetValor(nombre, f.ref, geo === 'circular' ? 'Circular' : 'Rectangular');
+  }
   const c = procesosCeldaForma(procesosStep2State.hojaModels[nombre]);
   if (c && (geo === 'rectangular' || geo === 'circular')) await procesosStep2SetValor(nombre, c.ref, geo === 'circular' ? 2 : 1);   // la planilla v2 tiene la forma como dato
   procesosStep2RenderHojaPanel();
@@ -14927,7 +15043,7 @@ async function procesosV2SincronizarLodos(p0) {
 // Cada unidad puede quedar solo con lo que aplica: se OCULTAN las filas que no van (nunca se borran: siguen calculando y vuelven con un clic) y se agregan las que faltan.
 // Antes de ocultar, MAIA revisa las fórmulas para saber si algo de lo que queda a la vista (u otra hoja, o un equipo) usa esa fila.
 const procesosOcultas = h => new Set((h && h.filasOcultas) || []);
-const procesosOcultasDe = nombre => procesosOcultas((((procesosCurrentProyecto || {}).diseno_data || {}).hojas || {})[nombre]);
+const procesosOcultasDe = nombre => { const s = procesosOcultas((((procesosCurrentProyecto || {}).diseno_data || {}).hojas || {})[nombre]); procesosPIAFilasNoAplican(nombre).forEach(r => s.add(r)); return s; };
 const procesosEsOpcion = c => /\(\s*(0|1)\s*=/.test(String(c.label || ''));   // filas que eligen una opción (forma, mezcla...): no se tocan en la prueba
 
 // ¿Qué pasa con lo que queda a la vista si se oculta cada una de estas filas? Se LEEN LAS FÓRMULAS (no se cambia ningún valor de la hoja): se sigue quién usa cada celda,
@@ -17337,7 +17453,10 @@ function procesosStep2RenderHojaPanel() {
     const moCelda = (h.motivos || {})[c.ref];
     if (moCelda) infoLineas.push(`<span title="${esc(moCelda.motivo + ' — ' + moCelda.origen + ', ' + moCelda.fecha)}">📝 ${esc(moCelda.motivo.length > 90 ? moCelda.motivo.slice(0, 88) + '…' : moCelda.motivo)}</span> ${procesosFuenteChips(moCelda.motivo)}`);
     const refTag = `<span style="font-family:monospace;font-size:11px;font-weight:600;color:var(--text2);background:var(--surface2);border-radius:4px;padding:0 4px;margin-right:5px">${esc(c.ref)}</span>`;
-    const valorHtml = forzada
+    const opciones = procesosPIAOpciones(nombre, c);
+    const valorHtml = opciones
+      ? `<select class="ps2-val" onchange="procesosStep2SetValor('${safe}','${c.ref}',this.value)"><option value="">—</option>${opciones.map(o => `<option value="${esc(o)}"${String(val) === o ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`
+      : forzada
       ? `<span class="ps2-val" style="background:#fff3cd;color:#8a6d00;display:flex;align-items:center;justify-content:flex-end;gap:4px;cursor:default" title="Pisado a mano solo en este proyecto (el Excel no cambia) — ya NO se recalcula solo aunque cambien sus datos de entrada"><span>🔒</span><input value="${valTxt!=null?esc(valTxt):''}" onchange="procesosStep2SetValor('${safe}','${c.ref}',this.value)" style="flex:1;min-width:0;text-align:right;font:inherit;color:inherit;background:transparent;border:none;outline:none;padding:0" /><button class="btn btn-secondary btn-sm" style="padding:1px 5px;font-size:10px" onclick="procesosStep2RestaurarFormula('${safe}','${c.ref}')" title="${c.isFormula ? 'Restaurar la fórmula para que vuelva a recalcularse sola' : 'Volver al valor original (conexión / planilla)'}">↺</button></span>`
       : propia
       ? `<span class="ps2-val" style="background:#e3eefc;color:#1b4f9c;cursor:default" title="Calculado con una fórmula propia de este proyecto (columna ƒ) — el Excel no cambia. Si escribís un valor acá, se fija a mano.">${valTxt!=null?esc(valTxt):''}</span>`
@@ -17372,14 +17491,15 @@ function procesosStep2RenderHojaPanel() {
   model.cells.filter(c => !c.extra).forEach(ponerFila);
   model.cells.filter(c => c.extra && !ordenFilas.includes(c)).sort((a, b) => a.slot - b.slot).forEach(ponerFila);
   const vista = h.modoCalculo ? 'todo' : procesosVista(p);
-  const filasVisibles = ordenFilas.filter(c => (verOcultas || !ocultasH.includes(c.ref)) && (vista !== 'adoptados' || procesosEsAdoptada(c, h) || !!mapaPorCelda[c.ref]));
+  const noPIA = procesosPIAFilasNoAplican(nombre);
+  const filasVisibles = ordenFilas.filter(c => !noPIA.has(c.ref) && (verOcultas || !ocultasH.includes(c.ref)) && (vista !== 'adoptados' || procesosEsAdoptada(c, h) || !!mapaPorCelda[c.ref]));
   const nOcultasVisibles = ordenFilas.filter(c => ocultasH.includes(c.ref)).length;
 
   const dd0 = p.diseno_data || {};
   const otrasEtapas = (dd0.orden || []).filter(n => n !== nombre && dd0.hojas?.[n]?.tipo !== 'auxiliar');
   const corrientesProyecto = (p.info_cliente?.corrientes || []).map(c => c.nombre).filter(Boolean);
   const corrientesHoja = h.corrientesAsignadas || [];
-  const nFalt = (h.tipo !== 'auxiliar' && !h.confirmada && !h.autoCompletado) ? model.cells.filter(c => !mapaPorCelda[c.ref] && !(h.filasOcultas || []).includes(c.ref) && !procesosFilasDeOtraOpcion(nombre).has(c.ref) && !procesosEsOpcional(c)).filter(c => procesosStep2CeldaFalta(hf, c)).length : 0;
+  const nFalt = (h.tipo !== 'auxiliar' && !h.confirmada && !h.autoCompletado) ? model.cells.filter(c => !mapaPorCelda[c.ref] && !(h.filasOcultas || []).includes(c.ref) && !noPIA.has(c.ref) && !procesosFilasDeOtraOpcion(nombre).has(c.ref) && !procesosEsOpcional(c)).filter(c => procesosStep2CeldaFalta(hf, c)).length : 0;
   const bannerDefinir = nFalt ? `<div class="card" style="margin-bottom:10px"><p class="hint" style="margin:0 0 6px">Esta unidad todavía tiene <b>${nFalt}</b> dato${nFalt === 1 ? '' : 's'} sin definir. Podés completarlos a mano, pedirlos por el chat de abajo, o ${procesosModoConsulta(p) ? 'pedirle a la IA una propuesta, que revisás antes de que se aplique' : 'dejar que la IA los defina en una sola pasada'} (no se manda ningún mensaje hasta que lo pidas).</p><button class="btn btn-primary btn-sm" onclick="procesosStep2RevisarYCompletar('${safe}', false)">${procesosModoConsulta(p) ? '✦ Proponer valores con IA' : '✦ Definir valores con IA'}</button></div>` : '';
 
   el.innerHTML = `
