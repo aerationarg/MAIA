@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.2";
+  const APP_VERSION = "v.3";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -11336,7 +11336,7 @@ function procesosStep1Fusionar(prev, ext) {
           else { m.valor = nv.valor; if (!vacio(nv.unidad) && !ed[base + 'unidad']) m.unidad = nv.unidad; m.fuente = nv.fuente || ''; cambio = 'a'; }
         } else {
           if (vacio(m.unidad) && !vacio(nv.unidad)) m.unidad = nv.unidad;
-          if (vacio(m.fuente) && !vacio(nv.fuente)) m.fuente = nv.fuente;
+          if ((vacio(m.fuente) || m.fuente === PROC_CLOACAL_FUENTE) && !vacio(nv.fuente)) m.fuente = nv.fuente;
         }
       }
       if (!vacio(nv.limite_normativo) && !(!vacio(pv.limite_normativo) && igual(pv.limite_normativo, nv.limite_normativo))) {
@@ -11418,6 +11418,7 @@ async function procesosStep1Analizar(modo) {
     let prompt = procesosPromptFill(templateStep1, { paramPrompt, textoPrompt });
     prompt += procesosFuenteInstruccion(contentItems.map(c => c.nombre).filter(n => n && n !== 'Descripción escrita a mano'));
     prompt += '\n\nETAPA INTERMEDIA / SIN VUELCO: si por lo que dicen los documentos este proyecto es una etapa INTERMEDIA del tratamiento (el efluente que sale de acá sigue a otra planta o proceso, por ejemplo un pretratamiento o una etapa que envía a otra planta, y NO se vuelca a un cuerpo receptor, a la red colectora ni a reúso desde esta planta), agregá en el JSON la clave raíz "sin_vuelco": true y dejá en null "Tipo de vuelco", "Normativa aplicable" y los límites normativos (no los infieras: no hay límites de vuelco que cumplir). Si la planta sí vuelca, o si hay duda, "sin_vuelco": false.';
+    prompt += '\n\nEFLUENTE CLOACAL: en las corrientes cloacales NO estimes ni infieras pH, DQO, DBO, NTK ni fósforo total: si no figuran en los documentos, dejá "valor": null (MAIA completa los valores típicos y los marca como tales).';
     if (modo === 'sumar') {
       const yaNombres = (p.info_cliente.corrientes || []).map(c => c.nombre).filter(Boolean);
       prompt += '\n\nANÁLISIS INCREMENTAL: este cliente ya fue analizado antes con otros documentos; ahora se agrega información NUEVA. Extraé SOLO lo que figure en los documentos adjuntos ahora (dejá null lo que no aparezca — lo ya cargado se conserva aparte).' + (yaNombres.length ? ' Corrientes que ya existen: ' + yaNombres.map(n => '"' + n + '"').join(', ') + '. Si lo adjuntado corresponde a una de ellas, usá EXACTAMENTE ese nombre; solo creá una corriente nueva si es realmente otra distinta.' : '');
@@ -11486,6 +11487,7 @@ async function procesosStep1EjecutarAnalisis(contentItems, prompt, normativaYaUs
     const hoy = new Date().toLocaleDateString('es-AR');
     const analizadosAhora = contentItems.filter(it => (ctx.nombres || []).includes(it.nombre)).map(it => ({ nombre: it.nombre, fecha: hoy }));
     let infoNueva, aviso = '✓ Análisis completo.';
+    procesosCloacalSinEstimados(extraido.corrientes);
     if (ctx.modo === 'sumar' && p.info_cliente) {
       const f = procesosStep1Fusionar(p.info_cliente, extraido);
       const previos = (p.info_cliente.archivos_analizados || []).filter(a => !analizadosAhora.some(n => n.nombre === a.nombre));
@@ -11501,6 +11503,7 @@ async function procesosStep1EjecutarAnalisis(contentItems, prompt, normativaYaUs
       infoNueva = { campos: extraido.campos_generales || {}, corrientes: extraido.corrientes || [], sin_vuelco: extraido.sin_vuelco === true, carpeta_cliente: procesosStep1SpFolder || p.info_cliente?.carpeta_cliente || null, archivos_analizados: analizadosAhora };
       if (p.info_cliente && p.info_cliente.archivos_guardados) infoNueva.archivos_guardados = p.info_cliente.archivos_guardados;
     }
+    procesosCloacalCompletar(infoNueva, iaFields.filter(f => f.tipo === 'parametro').map(f => f.name));
     await procesosSaveProyecto({ info_cliente: infoNueva }, p);
     try { await procesosArchivosGuardarEnProyecto(p, procesosStep1Files.filter(i => i && i.file && analizadosAhora.some(n => n.nombre === i.file.name)).map(i => i.file)); } catch (eG) { console.warn('No se pudieron guardar los archivos con el proyecto:', eG.message); }   // para que los enlaces a las páginas sigan abriendo al volver a abrir el proyecto
     if (procesosCurrentProyecto === p) {
@@ -12546,7 +12549,7 @@ function procesosStep2BuildModel(ws) {
 // ═══ Procesos IA · planilla PIA 4 y 5 (la del equipo de Procesos, con tren y filas que no aplican; la 5 admite hasta 4 efluentes) ═══
 // Se reconoce por la marca en 'Bases de diseño'!AX1. Cada hoja trae en la columna AZ un 1 (la fila va) o un 0 (no aplica con lo elegido)
 // y en AW las opciones de cada selector. MAIA le pasa a 'Bases de diseño' el tren y los datos del Paso 1: eso NO se guarda, se rearma cada vez.
-const PROC_PIA_AUX = ['Bases de diseño', 'Balance', 'Industrias', 'Lecciones', 'Listas'];
+const PROC_PIA_AUX = ['Bases de diseño', 'Balance', 'Industrias', 'Lecciones', 'Listas', 'Normativa'];
 const PROC_PIA_DE_APOYO = ['Requerimiento de aire', 'Químicos', 'Lodos', 'Nutrientes', 'Digestor', 'Deshidratación'];
 const PROC_PIA_AUTO = /^(renglon del tren|reactor que se calcula)/;   // filas que completa MAIA sola
 const PROC_PIA_TREN = 12;
@@ -12572,6 +12575,73 @@ function procesosPIAOpciones(nombre, c) {
   const v = procesosPIAColumna(nombre, c, 'AW');
   return typeof v === 'string' && v.includes('|') ? v.split('|') : null;
 }
+// ── Efluente cloacal sin datos: valores típicos, no estimaciones de la IA ──
+// Los de la solapa "Cloacal" de la planilla (DQO: el medio del rango 500-600). SST no tiene típico ahí.
+const PROC_CLOACAL_TIPICOS = [[/^ph\b/, 7.7, 'u pH'], [/\bdqo\b/, 550, 'mg/L'], [/\bdbo/, 240, 'mg/L'], [/\bntk\b|kjeldahl|nitrogeno total|^n total/, 40, 'mg/L'], [/fosforo( total)?$|\bp total\b|^pt$|fosforo total/, 8, 'mg/L']];
+const PROC_CLOACAL_FUENTE = 'Valor típico cloacal (solapa Cloacal de la planilla): no es un dato del cliente';
+function procesosEsCorrienteCloacal(nombre) { const t = procesosNormTxt(nombre); return /cloacal|domestic|sanitari/.test(t) && !/industrial|mixt/.test(t); }
+function procesosCloacalTipico(campo) { const t = procesosNormTxt(campo); return /salida|limite|tratad|vuelco|remocion/.test(t) ? null : PROC_CLOACAL_TIPICOS.find(x => x[0].test(t)) || null; }
+// Saca de la respuesta de la IA lo que estimó para un cloacal
+function procesosCloacalSinEstimados(corrientes) {
+  (corrientes || []).forEach(c => { if (!c || !procesosEsCorrienteCloacal(c.nombre)) return;
+    Object.entries(c.campos || {}).forEach(([k, v]) => { if (v && typeof v === 'object' && procesosCloacalTipico(k) && /estim|inferi|asumi|supuest|bibliograf|criterio/.test(procesosNormTxt(v.fuente))) { v.valor = null; v.fuente = null; } }); });
+}
+// Completa con el típico lo que un cloacal no tiene (respeta lo que se vació o editó a mano)
+function procesosCloacalCompletar(info, campos) {
+  const ed = info.editados || {};
+  (info.corrientes || []).forEach(c => {
+    if (!c || !procesosEsCorrienteCloacal(c.nombre)) return;
+    c.campos = Object.assign({}, c.campos);
+    const nombres = Object.keys(c.campos);
+    (campos || []).forEach(k => { const t = procesosCloacalTipico(k); if (t && !nombres.some(x => procesosCloacalTipico(x) === t)) nombres.push(k); });
+    nombres.forEach(k => {
+      const t = procesosCloacalTipico(k); if (!t) return;
+      const v = c.campos[k] && typeof c.campos[k] === 'object' ? c.campos[k] : {};
+      if (!(v.valor == null || v.valor === '') || ed['c|' + procesosNormTxt(c.nombre) + '|' + k + '|valor']) return;
+      c.campos[k] = Object.assign({}, v, { valor: t[1], unidad: v.unidad || t[2], fuente: PROC_CLOACAL_FUENTE });
+    });
+  });
+}
+
+// ── Planilla con solapa Normativa: ubicación y tipo de vuelco del Paso 1, para que la norma salga sola ──
+const PROC_PIA_OTRA_UNIDAD = 'Vuelco a otra unidad (etapa intermedia)';
+const PROC_PIA_VUELCOS = [   // [cómo lo dice el proyecto, cómo se llama la opción en la planilla]
+  [/colectora|red cloacal|a (la )?cloaca\b|red de desagues cloacales/, /colector|red cloacal/], [/pluvial/, /pluvial/],
+  [/curso de agua|cuerpo de agua|\brio\b|arroyo|\bcanal\b|superficial/, /curso|superficial|cuerpo|^rio /], [/\blago\b|\blaguna\b|embalse/, /\blago\b|laguna/],
+  [/absorcion|pozo absorbente|infiltracion|campo de drenaje|subsuelo|al suelo/, /absorcion|pozo|infiltracion/], [/\briego\b|reuso/, /riego|reuso/], [/\bmar\b|maritim/, /\bmar\b|maritim/],
+];
+function procesosPIAUbicacion(p, wb) {
+  const info = p.info_cliente || {};
+  const lista = col => { const ws = wb.Sheets.Listas, out = []; for (let i = 1; ws && i <= 150; i++) { const c = ws[col + i]; if (c && c.v != null && c.v !== '') out.push(String(c.v)); } return out; };
+  const campo = re => { const e = Object.entries(info.campos || {}).find(([k]) => re.test(procesosNormTxt(k))); const v = e && e[1]; return String((v && typeof v === 'object' ? v.valor : v) || ''); };
+  const texto = campo(/^ubicacion/), t = ' ' + procesosNormTxt(texto) + ' ';
+  const provincias = lista('AD'), normas = lista('AE'), cuenca = lista('AF'), partidos = lista('AH');
+  let provincia = null, partido = null;
+  if (/ (caba|c a b a|capital federal|ciudad autonoma de buenos aires|ciudad de buenos aires) /.test(t)) provincia = 'CABA';
+  else {
+    let mejor = -1;   // en una dirección la provincia va al final
+    provincias.forEach(n => (n === 'Buenos Aires' ? ['buenos aires', 'bs as', 'pba', 'gba'] : [procesosNormTxt(n)]).forEach(a => { const i = t.lastIndexOf(' ' + a + ' '); if (i > mejor) { mejor = i; provincia = n; } }));
+  }
+  if (provincia === 'Buenos Aires') {
+    const partes = texto.split(/[,;()\/|–—-]+/).map(x => procesosNormTxt(x).replace(/^(partido|pdo|municipio|localidad|ciudad) (de |del )?/, ''));
+    partido = partidos.filter(n => partes.includes(procesosNormTxt(n)) || t.includes(' partido de ' + procesosNormTxt(n) + ' ')).sort((a, b) => b.length - a.length)[0] || null;
+  }
+  const norma = !provincia ? null : provincia === 'Buenos Aires' && cuenca.includes(partido) ? 'Buenos Aires - ACUMAR 113/19' : normas[provincias.indexOf(provincia)];
+  let destino = null;
+  const wn = wb.Sheets.Normativa, opciones = [];
+  for (let i = 3; wn && norma && i <= 300; i++) if (wn['A' + i] && wn['A' + i].v === norma && wn['B' + i]) opciones.push(String(wn['B' + i].v));
+  if (procesosSinVuelco(p)) destino = PROC_PIA_OTRA_UNIDAD;
+  else {
+    const tv = procesosNormTxt(campo(/^tipo de vuelco/)), cand = new Set();
+    // si el Paso 1 dice la opción tal cual ("Curso de agua, dilución 361 a 1300..."), es esa
+    const exacta = tv && opciones.filter(o => tv.includes(procesosNormTxt(o))).sort((a, b) => b.length - a.length)[0];
+    if (exacta) cand.add(exacta);
+    else if (tv) PROC_PIA_VUELCOS.forEach(([dice, es]) => { if (dice.test(tv)) opciones.filter(o => o !== PROC_PIA_OTRA_UNIDAD && es.test(procesosNormTxt(o))).forEach(o => cand.add(o)); });
+    if (cand.size === 1) destino = [...cand][0];   // con dudas, lo elige la persona en la planilla
+  }
+  return { provincia, partido, destino };
+}
+
 // Qué hay que escribir en la planilla según el proyecto: el tren en 'Bases de diseño' (unidad, paralelo, de dónde recibe) y los datos del Paso 1
 function procesosPIAPlan(p) {
   const st = procesosStep2State, dd = p.diseno_data || {}, hojas = dd.hojas || {}, info = p.info_cliente || {}, corr = info.corrientes || [];
@@ -12632,6 +12702,18 @@ function procesosPIAPlan(p) {
   const caudalDe = c => { const e = Object.entries(c.campos || {}).find(([k, v]) => v && typeof v === 'object' && /caudal|^q\b/.test(procesosNormTxt(k)) && !/pico|maximo|max\b|minimo|horario/.test(procesosNormTxt(k)) && procesosNumeroDe(v.valor) != null); return e ? procesosCaudalM3d(procesosNumeroDe(e[1].valor), e[1].unidad) : null; };
   const aMg = (v, u) => /^g l/.test(procesosNormTxt(u)) ? v * 1000 : v;
   if (v5 && corr.length) poner(/^1 efluentes/, efluentes.length);
+  // Lo que se eligió a mano en la planilla no se pisa
+  const aMano = ((hojas['Bases de diseño'] || {}).valores) || {};
+  const enGrilla = ref => !!((st.hojaModels['Bases de diseño'] || {}).cells || []).some(c => c.ref === ref);
+  const elegir = (ref, v) => { if (v && (aMano[ref] === undefined || !enGrilla(ref))) bases[ref] = v; };
+  const filaRotulo = re => { const f = porRotulo.find(x => re.test(x.t)); return f ? f.r + 1 : null; };
+  const cloacalNombre = ((st.workbook.Sheets.Industrias || {}).A2 || {}).v, filaRubro = filaRotulo(/^rubro/);
+  if (v5 && filaRubro && cloacalNombre) efluentes.forEach((g, k) => { if (g.length && g.every(c => procesosEsCorrienteCloacal(c.nombre))) elegir(COLS[k] + filaRubro, cloacalNombre); });
+  const filaProv = filaRotulo(/^provincia o pais$/), conNorma = !!(filaProv && st.workbook.Sheets.Normativa);
+  if (conNorma) {
+    const u = procesosPIAUbicacion(p, st.workbook), filaVuelco = filaRotulo(/^tipo de vuelco$/);
+    elegir('B' + filaProv, u.provincia); elegir('H' + filaProv, u.partido); if (filaVuelco) elegir('B' + filaVuelco, u.destino);
+  }
   efluentes.forEach((grupo, k) => {
     const col = COLS[k];
     const caudales = grupo.map(caudalDe), qTot = caudales.reduce((a, x) => a + (x || 0), 0), todos = caudales.length > 0 && caudales.every(x => x > 0);
@@ -12643,9 +12725,14 @@ function procesosPIAPlan(p) {
       else if (datos.length && datos.length === grupo.length && todos && !fila.test('ph')) poner(fila, datos.reduce((a, x) => a + x.v * x.q, 0) / qTot, '3', col);
     });
   });
+  // Límites del proyecto: pisan a los de la norma. Con la solapa Normativa se pasan tal como están escritos ("≤ 50", "6 - 9", "Ausente")
   PROC_BASES_PARAMS.forEach(([fila, enPaso1]) => {
-    const lim = corr.map(c => { const e = campo(c, enPaso1), v = e ? procesosNumeroDe(e[1].limite_normativo) : null; return v == null ? null : aMg(v, e[1].unidad); }).filter(v => v != null);
-    if (lim.length) poner(fila, Math.min(...lim), '4');
+    const dados = corr.map(c => { const e = campo(c, enPaso1), l = e ? e[1].limite_normativo : null; return l == null || String(l).trim() === '' ? null : { s: String(l).trim(), u: e[1].unidad }; }).filter(Boolean);
+    if (!dados.length) return;
+    const iguales = dados.every(x => x.s === dados[0].s), soloNumero = fila.test('ntk') || fila.test('fosforo total');
+    const nums = dados.map(x => { const v = procesosNumeroDe(x.s.replace(/^\s*(≤|<=|<|m[aá]x(imo)?\.?|menor( o igual)?( a| que)?|hasta)\s*/i, '')); return v == null ? null : aMg(v, x.u); }).filter(v => v != null);
+    if (conNorma && !soloNumero && iguales && !/^g l/.test(procesosNormTxt(dados[0].u))) poner(fila, dados[0].s, '4');
+    else if (nums.length && (iguales || !fila.test('ph'))) poner(fila, Math.min(...nums), '4');
   });
   return { bases, renglones: Object.fromEntries(filas.map((f, i) => [f.n, i + 1])), formas: Object.fromEntries(Object.keys(hojas).filter(n => hojas[n] && hojas[n].geometria).map(n => [n, hojas[n].geometria])) };
 }
@@ -13250,7 +13337,7 @@ async function procesosStep2CargarPlanilla(forzarSugerencia) {
 // ═══ Procesos IA · Paso 2: versión de planilla por proyecto ═══
 // MAIA guarda los valores de cada proyecto POR CELDA. Por eso cada proyecto recuerda con qué planilla se armó (diseno_data.planilla) y la sigue usando aunque después se cambie
 // la planilla para proyectos nuevos. En Cfg Procesos IA se elige cuál es la "planilla para proyectos nuevos". La que estaba al estrenar esto queda como "anterior": es la de los proyectos ya empezados.
-const PROCESOS_HOJAS_NO_UNIDAD = ['Guía', 'Cambios', 'Alfa-Beta', 'Coeficientes cinéticos', 'Dotaciones', 'Cloacal'];
+const PROCESOS_HOJAS_NO_UNIDAD = ['Guía', 'Cambios', 'Alfa-Beta', 'Coeficientes cinéticos', 'Dotaciones', 'Cloacal', 'Normativa'];
 const procesosEsHojaUnidad = n => !PROCESOS_HOJAS_NO_UNIDAD.includes(n) && !(PROC_V2_AUX.includes(n) && procesosEsPlanillaV2()) && !(PROC_PIA_AUX.includes(n) && procesosEsPlanillaPIA());
 const procesosPlanillaClave = () => 'procesos_planillas_' + currentEmpresa + '_cfg';   // (no termina en _SAS: no se hereda de AA)
 const procesosPlanillaRef = d => ({ id: d.id || null, site_id: d.site_id, item_id: d.item_id, nombre: d.nombre || 'Planilla' });
@@ -14947,8 +15034,10 @@ function procesosEquiposPaso2Txt(p, etapa) {
 
 // ── Planilla v2: datos generales y lodos ──
 const PROC_BASES_PARAMS = [   // [clave del nombre de la fila en Bases de diseño, cómo se llama el parámetro en el Paso 1]
-  [/^ph$/, /^ph\b/], [/^dqo$/, /\bdqo\b/], [/^dbo$/, /\bdbo/], [/^ss a 10 min$/, /\b10 ?(min)?\b/], [/^ss a 2 h$/, /\b2 ?h/], [/^sst$/, /\bsst\b|solidos suspendidos totales/], [/^ssee/, /\bssee\b|aceites|grasas/],
-  [/^nitrogeno amoniacal$/, /amoni|nh4/], [/^ntk$/, /\bntk\b|kjeldahl|nitrogeno total|^n total/], [/^nitratos/, /nitrato|no3/], [/^fosforo total$/, /fosforo( total)?$|\bp total\b|^pt$|fosforo total/], [/^alcalinidad/, /alcalinidad/], [/^conductividad$/, /conductividad/], [/^turbidez$/, /turbidez/], [/^temperatura$/, /^temperatura/],
+  [/^ph$/, /^ph\b/], [/^dqo$/, /\bdqo\b/], [/^dbo$/, /\bdbo/], [/^ss a 10( min)?$/, /(^ss|sediment).*\b10\b/], [/^ss a 2 h$/, /\b2 ?h/], [/^sst$/, /\bsst\b|solidos suspendidos totales/], [/^ssee/, /\bssee\b|aceites|grasas/],
+  [/^nitrogeno amoniacal$/, /amoni|nh4/], [/^ntk$/, /\bntk\b|kjeldahl|nitrogeno total|^n total/], [/^nitratos/, /nitrato|no3/], [/^fosforo total$/, /fosforo( total)?$|\bp total\b|^pt$|fosforo total/], [/^alcalinidad/, /alcalinidad/], [/^conductividad$/, /conductividad/], [/^turbidez$/, /turbidez/],
+  [/^cloruros$/, /cloruro/], [/^color$/, /^color\b/], [/^detergentes/, /detergente|\bsaam\b|tensioactiv/], [/^sulfuros$/, /sulfuro/], [/^cianuros$/, /cianuro/], [/^fenoles$/, /fenol/],
+  [/^hidrocarburos/, /hidrocarburo|\bhtp\b/], [/^cromo total$/, /cromo( total)?$|\bcr total\b/], [/^coliformes fecales$/, /coliformes?( fecales| termotolerantes)?$|\be coli\b/], [/^temperatura$/, /^temperatura/],
 ];
 // De "Bases de diseño" solo sirve lo que usan las fórmulas de otras hojas (y lo que lee MAIA). Se calcula leyendo la planilla, así vale para cualquier versión
 function procesosBasesUtiles() {
