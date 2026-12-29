@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.8";
+  const APP_VERSION = "v.9";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -8499,7 +8499,7 @@ async function procesosObtenerHojasPlanilla() {
     if (!dlResp.ok) return [];
     const buf = await dlResp.arrayBuffer();
     const workbook = XLSX.read(buf, { type: 'array' });
-    _procesosHojasPlanillaCache = (workbook.SheetNames || []).filter(procesosEsHojaUnidad);
+    _procesosHojasPlanillaCache = (workbook.SheetNames || []).filter(n => procesosEsHojaUnidad(n) && !procesosPIAEsCopia(n, workbook));
     return _procesosHojasPlanillaCache;
   } catch(e) { console.warn('No se pudieron obtener las hojas de la planilla:', e.message); return []; }
 }
@@ -13133,6 +13133,9 @@ function procesosStep2BuildModel(ws) {
 // y en AW las opciones de cada selector. MAIA le pasa a 'Bases de diseño' el tren y los datos del Paso 1: eso NO se guarda, se rearma cada vez.
 const PROC_PIA_AUX = ['Bases de diseño', 'Balance', 'Industrias', 'Lecciones', 'Listas', 'Normativa'];
 const PROC_PIA_DE_APOYO = ['Requerimiento de aire', 'Químicos', 'Lodos', 'Nutrientes', 'Digestor', 'Deshidratación'];
+// Desde la v23 la planilla trae una segunda (o tercera) hoja de cada unidad para cuando se repite en el tren: no son unidades distintas
+const PROC_PIA_COPIAS = ['Pozo de bombeo 2', 'Pozo de bombeo 3', 'Cámara desengrasadora 2', 'Ecualizador 2', 'DAF 2', 'Coag-Floc 2', 'Anóxico 2', 'MBR 2', 'Lagunas 2', 'Lecho 2', 'MBBR 2', 'SBR 2', 'LA 2', 'Sed 2° (2)', 'Sed 3° (2)', 'Desinfección 2'];
+const procesosPIAEsCopia = (n, wb) => PROC_PIA_COPIAS.includes(n) && procesosEsPlanillaPIA(wb);
 const PROC_PIA_AUTO = /^(renglon del tren|reactor que se calcula)/;   // filas que completa MAIA sola
 const PROC_PIA_TREN = 12;
 function procesosEsPlanillaPIA(wb) {
@@ -13277,6 +13280,7 @@ function procesosPIAPlan(p) {
     bases['B' + r] = f ? f.b : null; bases[par + r] = null; bases[pct + r] = null;
     const [d, e] = !f ? [null, null] : origenes ? origenes[i] : [f.d, f.e];
     bases[de + r] = d; bases[y + r] = e;
+    if (/^Nombre/.test(texto(filaTren - 1, 4))) bases['E' + r] = f && f.n !== f.b ? f.n : null;
   }
   const cuantas = b => (dd.orden || []).filter(n => hojas[n] && base(n) === b).length;
   const colPar = v5 ? 'G' : 'C';
@@ -13344,6 +13348,33 @@ function procesosPIAOrigenes(filas, columnas, entra, efluentes, asignadas) {
     return [refs[0], refs[1] || null];
   });
 }
+// Qué hoja de la planilla representa a cada unidad del tren que tiene nombre propio ("Reactor 1" → "LA", "Reactor 2" → "LA 2")
+function procesosPIAEspejos(renglones, hojas, existe) {
+  const out = {}, usadas = new Set(Object.keys(renglones).filter(existe));
+  Object.keys(renglones).sort((a, b) => renglones[a] - renglones[b]).forEach(n => {
+    if (existe(n)) return;   // ya es una hoja de la planilla
+    const b = (hojas[n] || {}).hojaBase || n;
+    const libre = [b].concat(b.endsWith('°') ? [b + ' (2)'] : [b + ' 2', b + ' 3']).find(h => existe(h) && !usadas.has(h));
+    if (libre) { usadas.add(libre); out[n] = libre; }
+  });
+  return out;
+}
+function procesosPIAReflejar(renglones) {
+  const st = procesosStep2State, hf = st.hfShared, hojas = (procesosCurrentProyecto.diseno_data || {}).hojas || {};
+  const antes = st.piaEspejo || {}, ahora = procesosPIAEspejos(renglones, hojas, h => !!st.workbook.Sheets[h]);
+  const escribir = (sheet, c, v) => { if (hf.getCellSerialized({ sheet, row: c.row, col: c.col }) !== v) hf.setCellContents({ sheet, row: c.row, col: c.col }, [[v]]); };
+  // una hoja que dejó de representar a una unidad vuelve a lo suyo
+  Object.entries(antes).forEach(([n, h]) => {
+    const model = st.hojaModels[h], idx = st.sheetIndex[h]; if (ahora[n] === h || !model || idx == null) return;
+    const guardado = (hojas[h] || {}).valores || {};
+    model.cells.forEach(c => { if (!c.extra) escribir(idx, c, procesosStep2ValorGuardable(guardado[c.ref]) ?? model.grid[c.row][c.col] ?? null); });
+  });
+  st.piaEspejo = ahora;
+  Object.entries(ahora).forEach(([n, h]) => {
+    const model = st.hojaModels[n], idxN = st.sheetIndex[n], idxH = st.sheetIndex[h]; if (!model || idxN == null || idxH == null) return;
+    model.cells.forEach(c => { if (!c.extra) escribir(idxH, c, hf.getCellSerialized({ sheet: idxN, row: c.row, col: c.col }) ?? null); });
+  });
+}
 // Pasa el plan a la planilla cargada. Barato si nada cambió desde la última vez.
 function procesosPIARevisar() {
   const st = procesosStep2State, p = procesosCurrentProyecto, hf = st.hfShared;
@@ -13359,6 +13390,8 @@ function procesosPIARevisar() {
       Object.entries(plan.bases).forEach(([a1, v]) => { const a = XLSX.utils.decode_cell(a1); poner(idB, a.r - (mB.r0 || 0), a.c - (mB.c0 || 0), v); });
     }
     const valores = (p.diseno_data || {}).hojas || {};
+    // las unidades con nombre propio tienen que existir antes de completar su renglón
+    Object.keys(plan.renglones).forEach(n => { if (st.sheetIndex[n] == null) procesosStep2GetHF(n); });
     Object.keys(st.sheetIndex).forEach(n => {
       const model = st.hojaModels[n], idx = st.sheetIndex[n]; if (!model || idx == null || PROC_PIA_AUX.includes(n)) return;
       const guardado = (valores[n] || {}).valores || {};
@@ -13369,7 +13402,8 @@ function procesosPIARevisar() {
         else if (/^forma del/.test(t) && plan.formas[n] && guardado[c.ref] === undefined) poner(idx, c.row, c.col, plan.formas[n] === 'circular' ? 'Circular' : 'Rectangular');
       });
     });
-    Object.assign(st, { piaHf: hf, piaDd: p.diseno_data, piaInfo: p.info_cliente, piaHojas: hojasHf });
+    procesosPIAReflejar(plan.renglones);
+    Object.assign(st, { piaHf: hf, piaDd: p.diseno_data, piaInfo: p.info_cliente, piaHojas: Object.keys(st.sheetIndex).length });
   } catch (e) { console.warn('No se pudo pasar el tren a la planilla:', e.message); }
   finally { st.piaOcupado = false; }
 }
@@ -13486,7 +13520,11 @@ function procesosStep2GetHF(nombreHoja) {
   const wrapper = {
     getCellSerialized: addr => sharedHf.getCellSerialized({ sheet: idx, row: addr.row, col: addr.col }),
     getCellValue: addr => sharedHf.getCellValue({ sheet: idx, row: addr.row, col: addr.col }),
-    setCellContents: (addr, data) => sharedHf.setCellContents({ sheet: idx, row: addr.row, col: addr.col }, data),
+    setCellContents: (addr, data) => {
+      const r = sharedHf.setCellContents({ sheet: idx, row: addr.row, col: addr.col }, data), h = st.piaEspejo && st.piaEspejo[nombreHoja];
+      if (h && st.sheetIndex[h] != null) sharedHf.setCellContents({ sheet: st.sheetIndex[h], row: addr.row, col: addr.col }, data);
+      return r;
+    },
   };
   st.hfInstances[nombreHoja] = wrapper;
   procesosPIARevisar();
@@ -13927,7 +13965,7 @@ async function procesosStep2CargarPlanilla(forzarSugerencia) {
       } else {
         st.sugerenciaError = 'No hay API key disponible — recargá la página.';
       }
-      workbook.SheetNames.forEach(n => { if (!dd.hojas[n]) dd.hojas[n] = { seleccionada: false, motivo: '', valores: {}, chat: [], confirmada: false, hojaBase: n }; });
+      workbook.SheetNames.forEach(n => { if (!dd.hojas[n] && !procesosPIAEsCopia(n, workbook)) dd.hojas[n] = { seleccionada: false, motivo: '', valores: {}, chat: [], confirmada: false, hojaBase: n }; });
       await procesosSaveProyecto({ diseno_data: dd }, p);
       procesosDesbloquear();
     }
@@ -13946,7 +13984,7 @@ async function procesosStep2CargarPlanilla(forzarSugerencia) {
 // MAIA guarda los valores de cada proyecto POR CELDA. Por eso cada proyecto recuerda con qué planilla se armó (diseno_data.planilla) y la sigue usando aunque después se cambie
 // la planilla para proyectos nuevos. En Cfg Procesos IA se elige cuál es la "planilla para proyectos nuevos". La que estaba al estrenar esto queda como "anterior": es la de los proyectos ya empezados.
 const PROCESOS_HOJAS_NO_UNIDAD = ['Guía', 'Cambios', 'Alfa-Beta', 'Coeficientes cinéticos', 'Dotaciones', 'Cloacal', 'Normativa'];
-const procesosEsHojaUnidad = n => !PROCESOS_HOJAS_NO_UNIDAD.includes(n) && !(PROC_V2_AUX.includes(n) && procesosEsPlanillaV2()) && !(PROC_PIA_AUX.includes(n) && procesosEsPlanillaPIA());
+const procesosEsHojaUnidad = n => !PROCESOS_HOJAS_NO_UNIDAD.includes(n) && !(PROC_V2_AUX.includes(n) && procesosEsPlanillaV2()) && !(PROC_PIA_AUX.includes(n) && procesosEsPlanillaPIA()) && !procesosPIAEsCopia(n);
 const procesosPlanillaClave = () => 'procesos_planillas_' + currentEmpresa + '_cfg';   // (no termina en _SAS: no se hereda de AA)
 const procesosPlanillaRef = d => ({ id: d.id || null, site_id: d.site_id, item_id: d.item_id, nombre: d.nombre || 'Planilla' });
 async function procesosPlanillasCfg(docs) {
@@ -16897,7 +16935,7 @@ function procesosStep2TrenDiagramaHtml(grupos, opts) {
 function procesosStep2NormalizarUnidades(unidades, workbook) {
   const norm = s => String(s || '').trim().toLowerCase();
   const sheetPorNombreNorm = {};
-  workbook.SheetNames.forEach(n => { sheetPorNombreNorm[norm(n)] = n; });
+  workbook.SheetNames.forEach(n => { if (!procesosPIAEsCopia(n, workbook)) sheetPorNombreNorm[norm(n)] = n; });
   return (unidades || [])
     .map(g => {
       if (!g) return null;
