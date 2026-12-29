@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.5";
+  const APP_VERSION = "v.6";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -335,6 +335,11 @@
        arriba y la de abajo). */
     .ps1-grid { display: grid; grid-template-columns: minmax(0,1fr) 100px 70px 110px; align-items: center; column-gap: 10px; }
     .ps1-row { display: contents; }
+    .p1-resumen { margin-bottom: 10px; font-size: 13px; }
+    .p1-resumen summary { cursor: pointer; }
+    .p1-resumen dl { display: grid; grid-template-columns: minmax(110px, max-content) 1fr; gap: 4px 12px; margin: 8px 0; }
+    .p1-resumen dt { color: var(--text2); } .p1-resumen dd { margin: 0; overflow-wrap: anywhere; }
+    .p1-nsup { color: #e8833a; font-weight: 600; }
     .p1-adj, .p1-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
     .p1-chip { font-size: 12px; border: 1px solid var(--border); border-radius: 20px; padding: 3px 10px; color: var(--text2); overflow-wrap: anywhere; }
     .p1-chip.nuevo { border-color: var(--blue); color: var(--text); background: var(--blue-bg); }
@@ -8928,9 +8933,15 @@ async function procesosDocGetTexto(doc, token) {
     if (doc.texto_extraido && doc.texto_extraido_at && modificado && new Date(modificado) <= new Date(doc.texto_extraido_at)) {
       return doc.texto_extraido;
     }
-    const block = await procesosDocAsContentBlock(token, doc);
-    if (!block) return doc.texto_extraido || null;
-    const texto = await procesosExtraerTextoDeContentBlock(block, doc.nombre);
+    let texto = null;
+    if (/\.xls[xm]?$/i.test(doc.path || '') || /\.xls[xm]?$/i.test(doc.nombre || '')) {
+      const r = await fetch(`https://graph.microsoft.com/v1.0/sites/${doc.site_id}/drive/items/${doc.item_id}/content`, {headers:{Authorization:'Bearer '+token}});
+      if (r.ok) texto = procesosArchivoLocalExtraerXlsx(await r.arrayBuffer()).slice(0, 150000);
+    } else {
+      const block = await procesosDocAsContentBlock(token, doc);
+      if (!block) return doc.texto_extraido || null;
+      texto = await procesosExtraerTextoDeContentBlock(block, doc.nombre);
+    }
     if (!texto) return doc.texto_extraido || null;
     const resumen = await procesosResumirTexto(texto, doc.nombre);
     const session = JSON.parse(localStorage.getItem('daia_session')||'null');
@@ -10654,7 +10665,7 @@ function renderProcesosStepContent() {
     if (step !== 1) procesosP1Soltar();
     // las celdas conectadas toman lo último del Paso 1 y de las otras unidades antes de comparar y dibujar
     if (step > 1 && procesosSyncListo(p)) { try { procesosStep2PropagarCadena(); } catch (e) { console.warn('No se pudo propagar el tren:', e.message); } }
-    el.innerHTML = step === 1 ? procesosStep1Html(p) : step === 2 ? procesosStep2Html(p) : step === 3 ? procesosStep3Html(p) : procesosStep4Html(p);
+    el.innerHTML = step === 1 ? procesosStep1Html(p) : procesosP1ResumenHtml(p) + (step === 2 ? procesosStep2Html(p) : step === 3 ? procesosStep3Html(p) : procesosStep4Html(p));
     // Los mini-chats de cada unidad (Paso 2) y de cada etapa de equipos (Paso 3)
     // se re-arman enteros en cada mensaje — sin esto, siempre quedan mostrando
     // desde el principio en vez del último intercambio.
@@ -10932,6 +10943,34 @@ function procesosP1Filas(ws) {
   return { lista, porId };
 }
 const procesosP1EsEntrada = f => f.sec === 3 && !/^\d\)/.test(f.label);   // sin el título de la sección
+function procesosP1ResumenHtml(p) {
+  const info = p.info_cliente || {}, pia = info.pia;
+  if (!pia || !(info.corrientes || []).length) return '';
+  const campos = info.campos || {}, corr = info.corrientes, num = v => procesosFormatearNumero(+v.toPrecision(3));
+  const q = c => Number((c.campos.Caudal || {}).valor) || 0, total = corr.reduce((a, c) => a + q(c), 0);
+  const carga = n => {
+    const kg = corr.reduce((a, c) => a + q(c) * (Number((c.campos[n] || {}).valor) || 0) / 1000, 0), sin = corr.filter(c => q(c) > 0 && !Number((c.campos[n] || {}).valor)).map(c => c.nombre);
+    return kg > 0 ? `${n}: ${num(kg)} kg/d (${sin.length ? 'falta el dato de ' + sin.join(' y ') : num(kg * 1000 / total) + ' mg/l'})` : '';
+  };
+  const supuestos = Object.values(pia.meta || {}).filter(m => m.s).length;
+  const tren = ((p.diseno_data || {}).orden || []).join(' → ');
+  const filas = [
+    ['Rubro', campos['Rubro']],
+    ['Vuelco', [campos['Ubicación'], campos['Tipo de vuelco'], campos['Legislación aplicada']].filter(Boolean).join(' · ')],
+    ['Caudal', total > 0 ? `${num(total)} m3/d` + (corr.length > 1 ? ` (${corr.map(c => c.nombre + ' ' + num(q(c))).join(' + ')})` : '') : ''],
+    ['Cargas de entrada', total > 0 ? ['DBO', 'DQO', 'SST', 'NTK'].map(carga).filter(Boolean).join(' · ') : ''],
+    ['A garantizar', campos['Valores de salida a garantizar']],
+    ['Alcance', campos['Alcance pedido']],
+    ['Restricciones', campos['Restricciones']],
+    ['Equipos o marcas', campos['Equipos o marcas pedidas']],
+    ['Tren', tren],
+  ].filter(x => x[1]);
+  const preguntas = pia.preguntas || [];
+  return `<details class="card p1-resumen"><summary><b>Resumen del proyecto</b>${total > 0 ? ' · ' + esc(num(total)) + ' m3/d' : ''}${supuestos ? ` · <span class="p1-nsup">${supuestos} supuesto${supuestos === 1 ? '' : 's'}</span>` : ''}${preguntas.length ? ` · ${preguntas.length} pregunta${preguntas.length === 1 ? '' : 's'} al cliente` : ''}</summary>
+    <dl>${filas.map(([k, v]) => `<dt>${k}</dt><dd>${esc(String(v))}</dd>`).join('')}</dl>
+    ${preguntas.length ? `<div class="card-label">Para preguntarle al cliente</div><ul class="p1-lista">${preguntas.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+  </details>`;
+}
 const procesosP1Activo = p => !!(p && p.info_cliente && p.info_cliente.pia);
 const procesosP1LibroListo = p => { const st = procesosStep2State, b = st.proyectoId === p.id && st.workbook && st.workbook.Sheets['Bases de diseño']; return !!(b && b.AX1 && b.AX1.v === 'MAIA-PIA5' && st.workbook.Sheets.Normativa); };
 function procesosP1ConDatosViejos(p) {
