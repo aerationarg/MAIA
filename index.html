@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.6";
+  const APP_VERSION = "v.7";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -10917,7 +10917,10 @@ const procesosStep1VaciosLink = (clave, n) => n ? `<button type="button" onclick
 // La pantalla sale de la hoja 'Bases de diseño': lo que se completa va a sus celdas; la planilla decide qué filas aplican (columna AZ), calcula caudales y mezcla
 // y pone los límites de la norma. Se guarda en info_cliente.pia por RÓTULO de fila (no por número de celda) y de ahí se derivan las corrientes que usa el resto de MAIA.
 // Los proyectos que ya tenían datos siguen con la pantalla anterior.
-const PROC_P1_METODOS = ['Población × dotación', 'Suma de actividades', 'Producción × consumo', 'Dato directo'];
+const PROC_P1_METODOS = ['Población × dotación', 'Suma de actividades', 'Producción × consumo', 'Dato directo', 'Extracción de agua × % de retorno'];
+// Desde la v22 de la planilla: caudal por extracción, valor de diseño aparte de la norma y los efluentes dentro de "Recibe de"
+const procesosPIATren2 = wb => { const b = wb && wb.Sheets && wb.Sheets['Bases de diseño']; return !!(b && b.AX2 && b.AX2.v === 'TREN2'); };
+const procesosP1Metodos = () => PROC_P1_METODOS.slice(0, procesosPIATren2(procesosStep2State.workbook) ? 5 : 4);
 const PROC_P1_GENERAL = ['Descripción', 'Alcance pedido', 'Restricciones', 'Equipos o marcas pedidas'];
 let procesosP1State = { id: null, estado: null, error: '' };
 let procesosP1Nota = false;
@@ -10960,6 +10963,7 @@ function procesosP1ResumenHtml(p) {
     ['Caudal', total > 0 ? `${num(total)} m3/d` + (corr.length > 1 ? ` (${corr.map(c => c.nombre + ' ' + num(q(c))).join(' + ')})` : '') : ''],
     ['Cargas de entrada', total > 0 ? ['DBO', 'DQO', 'SST', 'NTK'].map(carga).filter(Boolean).join(' · ') : ''],
     ['A garantizar', campos['Valores de salida a garantizar']],
+    ['Se diseña para', campos['Valores de diseño']],
     ['Alcance', campos['Alcance pedido']],
     ['Restricciones', campos['Restricciones']],
     ['Equipos o marcas', campos['Equipos o marcas pedidas']],
@@ -11005,9 +11009,18 @@ async function procesosP1Cargar(p) {
     const st = procesosStep2State;
     if (!st.workbook || st.soloP1) Object.assign(st, { workbook, soloP1: true, libreNombres: [], hojasPlanilla: {}, modelosPlanilla: {}, hojaModels: {}, hfShared: null, hfInstances: {}, sheetIndex: {}, piaHf: null, planillaDocs: docs });
     await procesosPlanillaAnotar(p, doc);
-    if (!procesosP1Activo(p)) await procesosSaveProyecto({ info_cliente: Object.assign({}, p.info_cliente || {}, { pia: { celdas: {}, meta: {} } }) }, p);
+    const t2 = procesosPIATren2(workbook);
+    if (!procesosP1Activo(p)) await procesosSaveProyecto({ info_cliente: Object.assign({}, p.info_cliente || {}, { pia: { celdas: {}, meta: {}, t2 } }) }, p);
+    else if (t2 && !p.info_cliente.pia.t2) await procesosSaveProyecto({ info_cliente: Object.assign({}, p.info_cliente, { pia: procesosP1LimitesACliente(p.info_cliente.pia) }) }, p);
     terminar(null);
   } catch (e) { console.warn('Paso 1: no se pudo abrir la planilla:', e.message); terminar('error', e.message); }
+}
+function procesosP1LimitesACliente(pia) {
+  const mover = o => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => {
+    const m = /^4\|(.+)@B$/.exec(k);
+    return m && !/^(provincia o pais|tipo de vuelco|legislacion que se aplica|agregar a garantizar|valor de diseno)/.test(m[1]) ? ['4|' + m[1] + '@D', v] : [k, v];
+  }));
+  return Object.assign({}, pia, { celdas: mover(pia.celdas), meta: mover(pia.meta), t2: true });
 }
 function procesosP1Reintentar() { procesosP1State.estado = null; renderProcesosStepContent(); }
 // El libro que abrió el Paso 1 no sirve para el Paso 2 (ahí además se registran unidades y se sugiere el tren): al salir del Paso 1 se suelta
@@ -11060,14 +11073,24 @@ function procesosP1Cambiar(p, cambios, extra) {
   procesosP1Derivar(p);
   procesosSaveProyectoDebounced({ info_cliente: p.info_cliente }, p);
 }
+// Entre la norma y lo que exige el cliente vale lo más estricto; si no hay ninguno, lo que se haya escrito como diseño
+// El cálculo devuelve el valor de diseño con punto decimal ("≤ 0.7"): se muestra con coma
+const procesosP1Coma = v => typeof v === 'string' ? v.replace(/^(≤ \d+)\.(\d)$/, '$1,$2') : v;
+function procesosP1Garantia(norma, cliente, diseno) {
+  const h = norma === '' || norma === '—' || norma === 'No aplica' ? '' : norma, d = String(cliente ?? '').trim();
+  const num = x => /^\s*(≤|<=|<)?\s*[\d.,]+\s*$/.test(String(x)) ? procesosNumeroDe(String(x).replace(/≤|<=|</, '')) : null;
+  if (d) return num(h) != null && num(d) != null && num(h) < num(d) ? h : cliente;
+  return h !== '' ? h : diseno;
+}
 function procesosP1Derivar(p) {
   const L = procesosP1Leer(), info = Object.assign({}, p.info_cliente), pia = info.pia, { val, filas } = L;
   const de = (id, col) => { const f = filas.porId[id]; return f ? val(col + (f.r + 1)) : ''; };
   const aplica = f => val('AZ' + (f.r + 1)) !== 0;
-  const n = procesosP1Cantidad(L), nombres = pia.nombres || [], garantizados = [];
+  const n = procesosP1Cantidad(L), nombres = pia.nombres || [], garantizados = [], t2 = procesosPIATren2(procesosStep2State.workbook);
   const limites = filas.lista.filter(f => f.sec === 4).map(f => {
-    const v = val('B' + (f.r + 1));
-    return L.formula('H' + (f.r + 1)) && aplica(f) && v !== '' && val('I' + (f.r + 1)) !== 'No' ? { f, v, u: String(val('G' + (f.r + 1))) } : null;   // solo las filas de parámetros traen la norma en H
+    const diseno = procesosP1Coma(val('B' + (f.r + 1)));
+    const v = t2 ? procesosP1Garantia(val('H' + (f.r + 1)), val('D' + (f.r + 1)), diseno) : diseno;
+    return L.formula('H' + (f.r + 1)) && aplica(f) && v !== '' && val('I' + (f.r + 1)) !== 'No' ? { f, v, diseno, u: String(val('G' + (f.r + 1))) } : null;   // solo las filas de parámetros traen la norma en H
   }).filter(Boolean);
   const corrientes = [];
   for (let i = 0; i < n; i++) {
@@ -11093,6 +11116,8 @@ function procesosP1Derivar(p) {
   if (vuelco) campos['Tipo de vuelco'] = vuelco;
   if (norma) campos['Legislación aplicada'] = norma;
   if (garantizados.length && !info.sin_vuelco) campos['Valores de salida a garantizar'] = garantizados.join('; ');
+  const disenos = limites.filter(x => x.diseno !== '' && String(x.diseno) !== String(x.v)).map(x => `${x.f.label}: ${x.diseno} ${x.u}`);
+  if (disenos.length && !info.sin_vuelco) campos['Valores de diseño'] = disenos.join('; ');
   info.campos = campos; info.corrientes = corrientes;
   p.info_cliente = info;
 }
@@ -11152,18 +11177,19 @@ REGLAS
 - Cada número va en la unidad indicada entre corchetes (convertí si hace falta). Sin separador de miles y con punto decimal.
 - NO escribas límites de normativa: la planilla los pone según ubicación y vuelco. En "limites_del_cliente" poné solo límites propios que el cliente o su pliego exijan.
 - Puede haber de 1 a 4 efluentes distintos (por ejemplo cloacal e industrial, con caudal o calidad propios).
+- Sustancias inhibidoras (metales, biocidas, antibióticos, solventes, aceites esenciales): solo si los documentos las nombran o las miden; no las supongas.
 - "preguntas_cliente": lo que falta o no cierra y habría que preguntarle. "observaciones": contradicciones, riesgos y cosas a tener en cuenta. Cortas y concretas.
 
 LISTAS (usá el texto exacto)
 Rubro: ${rubros.join(' | ')}
-Cómo se calcula el caudal: ${PROC_P1_METODOS.join(' | ')}
+Cómo se calcula el caudal: ${procesosP1Metodos().join(' | ')}
 Provincia o país: ${provincias.join(' | ')}
 Tipo de vuelco: ${vuelcos.join(' | ')}
 Parámetros de entrada [unidad]: ${params.join('; ')}
 Parámetros que se pueden agregar a garantizar (solo si hay que tratarlos o el cliente lo pide): ${agregar.join(' | ')}
 
 Respondé SOLO con este JSON:
-{"efluentes":[{"nombre":"","rubro":"","caudal":{"caudal_m3d":null,"habitantes":null,"dotacion_l_hab_d":null,"produccion_diaria":null,"consumo_m3_por_unidad":null,"horas_vuelco":null,"factor_pico":null,"supuesto":false,"fuente":""},"parametros":{"DBO":{"valor":0,"supuesto":false,"fuente":""}}}],
+{"efluentes":[{"nombre":"","rubro":"","caudal":{"caudal_m3d":null,"habitantes":null,"dotacion_l_hab_d":null,"produccion_diaria":null,"consumo_m3_por_unidad":null,${procesosPIATren2(procesosStep2State.workbook) ? '"agua_extraida_m3d":null,"porcentaje_retorno":null,' : ''}"horas_vuelco":null,"factor_pico":null,"supuesto":false,"fuente":""},"parametros":{"DBO":{"valor":0,"supuesto":false,"fuente":""}}}],
 "provincia":null,"partido":null,"tipo_vuelco":null,"sin_vuelco":false,
 "limites_del_cliente":{"DBO":{"valor":"≤ 30","fuente":""}},
 "agregar_garantizar":[],
@@ -11196,7 +11222,9 @@ function procesosP1Recibir(p, ex, contentItems) {
     const rubro = rubros.find(x => igual(x, e.rubro)) || (procesosEsCorrienteCloacal(e.nombre || '') ? rubros[0] : null);
     poner('1|rubro tipo de efluente', col, rubro, '', false);
     const q = e.caudal || {}, f = q.fuente, s = q.supuesto;
-    const metodo = q.caudal_m3d ? PROC_P1_METODOS[3] : q.habitantes ? PROC_P1_METODOS[0] : q.produccion_diaria ? PROC_P1_METODOS[2] : null;
+    const metodo = q.caudal_m3d ? PROC_P1_METODOS[3] : q.habitantes ? PROC_P1_METODOS[0] : q.produccion_diaria ? PROC_P1_METODOS[2] : q.agua_extraida_m3d && L.filas.porId['2|agua extraida'] ? PROC_P1_METODOS[4] : null;
+    poner('2|agua extraida', col, q.agua_extraida_m3d, f, s);
+    poner('2|porcentaje que retorna como efluente', col, q.porcentaje_retorno, f, s);
     poner('2|como se calcula el caudal', col, metodo, f, s);
     poner('2|caudal diario informado o medido', col, q.caudal_m3d, f, s);
     poner('2|cantidad habitantes', col, q.habitantes, f, s);
@@ -11224,7 +11252,7 @@ function procesosP1Recibir(p, ex, contentItems) {
     if (!d || d.valor == null || d.valor === '') return;
     const par = PROC_BASES_PARAMS.find(x => x[1].test(procesosNormTxt(nombre)));
     const fila = L.filas.lista.find(x => x.sec === 4 && (igual(x.label, nombre) || (par && par[0].test(x.t))));
-    if (fila) poner(fila.id, 'B', d.valor, d.fuente, false);
+    if (fila) poner(fila.id, procesosPIATren2(wb) ? 'D' : 'B', d.valor, d.fuente, false);
   });
   const opciones = procesosP1Lista('Listas', 'AI'), huecos = ['4|agregar a garantizar', '4|agregar a garantizar 2', '4|agregar a garantizar 3'];
   const yaAgregados = huecos.map(id => pia.celdas[id + '@B']).filter(Boolean);
@@ -11265,7 +11293,7 @@ async function procesosP1Terminar(p, ex, contentItems) {
 function procesosP1Campo(L, pia, f, col, opts) {
   opts = opts || {};
   const k = f.id + '@' + col, a1 = col + (f.r + 1), puesto = pia.celdas[k] !== undefined, meta = pia.meta[k] || {};
-  const calculado = L.val(a1), valor = puesto ? pia.celdas[k] : '';
+  const calculado = procesosP1Coma(L.val(a1)), valor = puesto ? pia.celdas[k] : '';
   const fmt = v => typeof v === 'number' ? procesosFormatearNumero(v) : String(v);
   const clase = 'p1-in' + (meta.s ? ' p1-sup' : meta.f ? ' p1-doc' : '');
   const titulo = meta.s ? 'Supuesto de la IA: ' + (meta.f || 'revisar') : meta.f ? 'Fuente: ' + meta.f : '';
@@ -11299,7 +11327,15 @@ function procesosP1Html(p) {
       actividades += fila(C(f.id, 'A', { opciones: lista, vacio: 'Elegir actividad', texto: true }), cols.map(c => metodo(c) === PROC_P1_METODOS[1] ? C(f.id, c) : ''), 'cantidad');
     });
   }
-  const parametros = filas.lista.filter(f => procesosP1EsEntrada(f) && aplica(f)).map(f => fila(esc(f.label), cols.map(c => C(f.id, c)), val('G' + (f.r + 1)), val('F' + (f.r + 1)))).join('');
+  const tituloInh = filas.lista.find(f => f.sec === 3 && /^3\) sustancias inhibidoras/i.test(f.label));
+  const filasEntrada = lista => lista.map(f => {
+    const aviso = String(val('H' + (f.r + 1)) || '');
+    return fila(esc(f.label) + (aviso.startsWith('⚠') ? ` <span class="p1-nsup">${esc(aviso)}</span>` : ''), cols.map(c => C(f.id, c)), val('G' + (f.r + 1)), val('F' + (f.r + 1)));
+  }).join('');
+  const entradas = filas.lista.filter(f => procesosP1EsEntrada(f) && aplica(f));
+  const inhibidoras = tituloInh ? entradas.filter(f => f.r > tituloInh.r) : [];
+  const parametros = filasEntrada(entradas.filter(f => !inhibidoras.includes(f)))
+    + (inhibidoras.length ? titulo('Sustancias inhibidoras del biológico (las que suele traer el rubro)') + filasEntrada(inhibidoras) : '');
   const lecciones = filas.lista.length ? (() => { const desde = filas.lista.find(f => /^lecciones aprendidas para este proyecto/.test(f.t)); if (!desde) return []; const out = []; for (let r = desde.r + 2; r <= desde.r + 32; r++) { const t = String(val('A' + r) || '').replace(/^[\s•·-]+/, '').trim(); if (t) out.push(t); } return out; })() : [];
 
   // salida
@@ -11307,9 +11343,10 @@ function procesosP1Html(p) {
   const norma = String(val('B' + (F('4|legislacion que se aplica').r + 1)) || '');
   const prov = String(val('B' + (F('4|provincia o pais').r + 1)) || '');
   const agregarIds = ['4|agregar a garantizar', '4|agregar a garantizar 2', '4|agregar a garantizar 3'];
+  const t2 = procesosPIATren2(procesosStep2State.workbook);
   const salida = filas.lista.filter(f => f.sec === 4 && L.formula('H' + (f.r + 1)) && aplica(f)).map(f => {
     const no = String(val('I' + (f.r + 1))) === 'No', segun = val('H' + (f.r + 1)), a = f.r + 1, puesto = pia.celdas[f.id + '@B'] !== undefined;
-    return `<tr class="${no ? 'p1-no' : ''}"><th>${esc(f.label)}</th><td>${C(f.id, 'B', { texto: true })}</td><td class="p1-u">${esc(val('G' + a))}</td><td class="p1-u">${esc(num(segun))}${puesto ? ' · <b>cambiado</b>' : ''}</td><td style="text-align:center"><input type="checkbox" style="width:auto" ${no ? '' : 'checked'} title="¿Se garantiza?" onchange="procesosP1Input('${f.id}','I',this.checked?'':'No')"></td></tr>`;
+    return `<tr class="${no ? 'p1-no' : ''}"><th>${esc(f.label)}</th><td>${C(f.id, 'B', { texto: true })}</td><td class="p1-u">${esc(val('G' + a))}</td><td class="p1-u">${esc(num(segun))}${puesto ? ' · <b>cambiado</b>' : ''}</td>${t2 ? `<td>${C(f.id, 'D', { texto: true })}</td>` : ''}<td style="text-align:center"><input type="checkbox" style="width:auto" ${no ? '' : 'checked'} title="¿Se garantiza?" onchange="procesosP1Input('${f.id}','I',this.checked?'':'No')"></td></tr>`;
   }).join('');
   const yaElegidos = agregarIds.filter(id => pia.celdas[id + '@B'] !== undefined);
   const libre = agregarIds.find(id => pia.celdas[id + '@B'] === undefined);
@@ -11364,13 +11401,15 @@ function procesosP1Html(p) {
         <tbody>
           ${fila('Rubro', cols.map(c => C('1|rubro tipo de efluente', c, { opciones: procesosP1Lista('Industrias', 'A', 2), vacio: 'Elegir', texto: true })))}
           ${titulo('Caudal')}
-          ${fila('Cómo se calcula', cols.map(c => C('2|como se calcula el caudal', c, { opciones: PROC_P1_METODOS, texto: true })))}
+          ${fila('Cómo se calcula', cols.map(c => C('2|como se calcula el caudal', c, { opciones: procesosP1Metodos(), texto: true })))}
           ${caudal('2|cantidad habitantes', 'Habitantes', 'hab', PROC_P1_METODOS[0])}
           ${caudal('2|dotacion', 'Dotación', 'l/hab·d', PROC_P1_METODOS[0])}
           ${actividades}
           ${caudal('2|produccion diaria', 'Producción diaria', 'unidades/d', PROC_P1_METODOS[2])}
           ${caudal('2|consumo de agua por unidad producida', 'Agua por unidad producida', 'm3/unidad', PROC_P1_METODOS[2])}
           ${caudal('2|caudal diario informado o medido', 'Caudal informado o medido', 'm3/d', PROC_P1_METODOS[3])}
+          ${caudal('2|agua extraida', 'Agua extraída', 'm3/d', PROC_P1_METODOS[4])}
+          ${caudal('2|porcentaje que retorna como efluente', 'Retorna como efluente', '%', PROC_P1_METODOS[4])}
           ${fila('Horas de vuelco por día', cols.map(c => C('2|horas de vuelco dia', c)), 'h')}
           ${fila('Factor de pico', cols.map(c => C('2|factor de pico', c)), '')}
           ${calc('2|caudal diario de diseno', 'Caudal diario de diseño', 'm3/d')}
@@ -11384,9 +11423,10 @@ function procesosP1Html(p) {
 
     ${sinVuelco ? '' : `<div class="card" style="margin-bottom:10px">
       <div class="card-label">Salida que se garantiza</div>
+      ${t2 ? `<p class="hint" style="margin:0 0 6px">Se diseña al <span style="display:inline-block;width:64px">${C('4|valor de diseno de la norma', 'B')}</span> % del límite. Se garantiza el límite de la norma, o lo que exija el cliente si es más estricto.</p>` : ''}
       <div class="p1-scroll"><table class="p1-tabla p1-salida">
-        <thead><tr><th>Parámetro</th><th>Límite a usar</th><th></th><th>Según norma</th><th>Se garantiza</th></tr></thead>
-        <tbody>${salida || '<tr><td colspan="5" class="hint">Completá ubicación, vuelco y rubro para ver los límites.</td></tr>'}</tbody>
+        <thead><tr><th>Parámetro</th><th>${t2 ? 'Valor de diseño' : 'Límite a usar'}</th><th></th><th>Según norma</th>${t2 ? '<th>Exige el cliente</th>' : ''}<th>Se garantiza</th></tr></thead>
+        <tbody>${salida || '<tr><td colspan="6" class="hint">Completá ubicación, vuelco y rubro para ver los límites.</td></tr>'}</tbody>
       </table></div>
       <div class="p1-agregar">${agregar}</div>
     </div>`}
@@ -13229,10 +13269,14 @@ function procesosPIAPlan(p) {
     if (a) porRotulo.push({ r, t: procesosNormTxt(a), seccion });
   }
   const poner = (re, valor, sec, col) => { const f = porRotulo.find(x => re.test(x.t) && (!sec || x.seccion === sec)); if (f && valor != null && valor !== '') bases[(col || 'B') + (f.r + 1)] = valor; };
+  const t2 = procesosPIATren2(st.workbook);
+  const origenes = t2 ? procesosPIAOrigenes(filas, columnas, entra, efluentes, asignadas) : null;
   if (filaTren >= 0) for (let i = 0; i < PROC_PIA_TREN; i++) {
     const f = filas[i], r = filaTren + i + 1;
     const [par, de, y, pct] = v5 ? ['G', 'H', 'I', 'J'] : ['C', 'D', 'E', 'F'];
-    bases['B' + r] = f ? f.b : null; bases[par + r] = null; bases[de + r] = f ? f.d : null; bases[y + r] = f ? f.e : null; bases[pct + r] = null;
+    bases['B' + r] = f ? f.b : null; bases[par + r] = null; bases[pct + r] = null;
+    const [d, e] = !f ? [null, null] : origenes ? origenes[i] : [f.d, f.e];
+    bases[de + r] = d; bases[y + r] = e;
   }
   const cuantas = b => (dd.orden || []).filter(n => hojas[n] && base(n) === b).length;
   const colPar = v5 ? 'G' : 'C';
@@ -13266,7 +13310,7 @@ function procesosPIAPlan(p) {
     const col = COLS[k];
     const caudales = grupo.map(caudalDe), qTot = caudales.reduce((a, x) => a + (x || 0), 0), todos = caudales.length > 0 && caudales.every(x => x > 0);
     if (todos) { poner(/^como se calcula el caudal/, 'Dato directo', null, col); poner(/^caudal diario informado/, qTot, null, col); }
-    if (v5) { const f = porRotulo.find(x => /^entra al tren/.test(x.t)); if (f) bases[col + (f.r + 1)] = entra[k] > 1 ? entra[k] : null; }
+    if (v5 && !t2) { const f = porRotulo.find(x => /^entra al tren/.test(x.t)); if (f) bases[col + (f.r + 1)] = entra[k] > 1 ? entra[k] : null; }
     PROC_BASES_PARAMS.forEach(([fila, enPaso1]) => {
       const datos = grupo.map((c, i) => { const e = campo(c, enPaso1), v = e ? procesosNumeroDe(e[1].valor) : null; return v == null ? null : { v: aMg(v, e[1].unidad), q: caudales[i] }; }).filter(Boolean);
       if (datos.length && grupo.length === 1) poner(fila, datos[0].v, '3', col);
@@ -13280,10 +13324,25 @@ function procesosPIAPlan(p) {
     // lo que solo se garantiza si hay que tratarlo va como número: la planilla lo compara con lo que entra para saber si mostrarlo
     const iguales = dados.every(x => x.s === dados[0].s), soloNumero = ['ntk', 'fosforo total', 'temperatura', 'conductividad', 'turbidez', 'alcalinidad', 'cloruros', 'color', 'sulfuros', 'cianuros', 'fenoles', 'hidrocarburos totales', 'cromo total', 'coliformes fecales'].some(t => fila.test(t));
     const nums = dados.map(x => { const v = procesosNumeroDe(x.s.replace(/^\s*(≤|<=|<|m[aá]x(imo)?\.?|menor( o igual)?( a| que)?|hasta)\s*/i, '')); return v == null ? null : aMg(v, x.u); }).filter(v => v != null);
-    if (conNorma && !soloNumero && iguales && !/^g l/.test(procesosNormTxt(dados[0].u))) poner(fila, dados[0].s, '4');
-    else if (nums.length && (iguales || !fila.test('ph'))) poner(fila, Math.min(...nums), '4');
+    const enCol = t2 ? 'D' : 'B';   // con la v22 la columna B es el valor de diseño: los límites van en "Exige el cliente"
+    if (conNorma && !soloNumero && iguales && !/^g l/.test(procesosNormTxt(dados[0].u))) poner(fila, dados[0].s, '4', enCol);
+    else if (nums.length && (iguales || !fila.test('ph'))) poner(fila, Math.min(...nums), '4', enCol);
   });
   return { bases, renglones: Object.fromEntries(filas.map((f, i) => [f.n, i + 1])), formas: Object.fromEntries(Object.keys(hojas).filter(n => hojas[n] && hojas[n].geometria).map(n => [n, hojas[n].geometria])) };
+}
+// "Recibe de" / "y también de" de cada renglón en la v22: números de renglón y "Efluente N"; 0 = no viene nada de arriba; vacío = junta lo que quedó libre
+function procesosPIAOrigenes(filas, columnas, entra, efluentes, asignadas) {
+  const primeras = (columnas[0] || []).map(n => filas.findIndex(f => f.n === n)).filter(i => i >= 0);
+  const sinAsignar = !filas.some(f => asignadas(f.n).length);
+  return filas.map((f, i) => {
+    const varias = primeras.length > 1 && primeras.includes(i);
+    let efl = efluentes.map((g, k) => g.length && (i > 0 || varias) && entra[k] === i + 1 ? 'Efluente ' + (k + 1) : null).filter(Boolean);
+    if (varias && sinAsignar) efl = efluentes.map((g, k) => g.length ? 'Efluente ' + (k + 1) : null).filter(Boolean);   // líneas en paralelo desde el arranque
+    const refs = [f.d, f.e].filter(Boolean).concat(efl);
+    if (!refs.length) return [i === 0 ? null : 0, null];
+    if (refs.length > 2 && !f.d) return [null, null];
+    return [refs[0], refs[1] || null];
+  });
 }
 // Pasa el plan a la planilla cargada. Barato si nada cambió desde la última vez.
 function procesosPIARevisar() {
