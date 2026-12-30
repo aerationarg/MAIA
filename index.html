@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.10";
+  const APP_VERSION = "v.11";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -12961,6 +12961,7 @@ function procesosStep2Html(p) {
     ${ordenadas.length ? `<div class="card" style="margin:6px 0 12px"><div class="card-label">Diagrama del tren</div>${procesosStep2TrenDiagramaHtml(gruposActuales, { confirmadas: confirmadasMap })}</div>` : ''}
     ${procesosPCModuloCardHtml(p)}
     ${ordenadas.map((nombre, i) => filaHoja(nombre, { reorder: true, numero: i+1, esPrimera: i===0, esUltima: i===ordenadas.length-1 })).join('')}
+    ${procesosPIAAireCardHtml(p)}
     ${procesosServiciosCardHtml(p)}
     ${Object.keys(ponderaciones).length ? `
     <div class="gap"></div>
@@ -13122,10 +13123,144 @@ function procesosStep2BuildModel(ws) {
       }
     }
   }
-  model.cells = cells.filter(c => c.ref);
+  model.cells = procesosPIAInsumos(ws, range, cells.filter(c => c.ref));
   model.r0 = range.s.r; model.c0 = range.s.c;
   model.valorCol = encabezado ? encabezado.valor - range.s.c : (model.cells.length ? model.cells[0].col : 1);
   return model;
+}
+
+// ── Cuadros propios de la planilla PIA: ecualizador, aire y soplantes ──
+const procesosPIAHoja = n => { const h = (((procesosCurrentProyecto || {}).diseno_data || {}).hojas || {})[n]; return (h && h.hojaBase) || n; };
+// Valor de cualquier celda de la hoja (esté o no en la lista de datos)
+function procesosPIAVer(hoja, a1) {
+  try { const hf = procesosStep2GetHF(hoja), m = procesosStep2State.hojaModels[hoja], a = XLSX.utils.decode_cell(a1);
+    const v = hf.getCellValue({ sheet: 0, row: a.r - (m.r0 || 0), col: a.c - (m.c0 || 0) });
+    return v == null || typeof v === 'object' ? '' : v;
+  } catch (e) { return ''; }
+}
+const procesosPIATxt = v => typeof v === 'number' ? procesosFormatearNumero(Math.round(v * 100) / 100) : String(v);
+// Guarda un dato cargado desde estos cuadros. Si la hoja no es una unidad del tren (Requerimiento de aire) no la agrega al tren.
+async function procesosPIACambiar(hoja, ref, val) {
+  const p = procesosCurrentProyecto, h0 = ((p.diseno_data || {}).hojas || {})[hoja];
+  if (h0 && h0.seleccionada) { await procesosStep2SetValor(hoja, ref, val); if (procesosCurrentProyecto === p) renderProcesosStepContent(); return; }
+  const hf = procesosStep2GetHF(hoja), model = procesosStep2State.hojaModels[hoja], c = model && model.cells.find(x => x.ref === ref); if (!c) return;
+  const v = val === '' ? '' : (isNaN(Number(val)) ? val : Number(val));
+  hf.setCellContents({ sheet: 0, row: c.row, col: c.col }, [[v]]);
+  if (procesosStep2State.hfShared) procesosStep2State.hfShared.rebuildAndRecalculate();
+  const dd = Object.assign({}, p.diseno_data); dd.hojas = Object.assign({}, dd.hojas);
+  const h = Object.assign({ seleccionada: false, valores: {}, chat: [], confirmada: false }, dd.hojas[hoja]);
+  h.valores = Object.assign({}, h.valores, { [ref]: v });
+  dd.hojas[hoja] = h;
+  await procesosSaveProyecto({ diseno_data: dd }, p);
+  if (procesosCurrentProyecto === p) renderProcesosStepContent();
+}
+// Las horas escritas a mano dejan de seguir al perfil: esto las devuelve
+async function procesosPIAPerfilReponer(hoja) {
+  const p = procesosCurrentProyecto, model = procesosStep2State.hojaModels[hoja], hf = procesosStep2GetHF(hoja); if (!model || !hf) return;
+  const esHora = r => /^B([3-9]|1\d|2[0-6])$/.test(r);
+  const dd = Object.assign({}, p.diseno_data); dd.hojas = Object.assign({}, dd.hojas);
+  const h = Object.assign({}, dd.hojas[hoja]);
+  h.celdasForzadas = (h.celdasForzadas || []).filter(r => !esHora(r));
+  h.valores = Object.fromEntries(Object.entries(h.valores || {}).filter(([r]) => !esHora(r)));
+  h.motivos = Object.fromEntries(Object.entries(h.motivos || {}).filter(([r]) => !esHora(r)));
+  h.confirmada = false; dd.hojas[hoja] = h;
+  model.cells.filter(c => esHora(c.ref)).forEach(c => hf.setCellContents({ sheet: 0, row: c.row, col: c.col }, [[model.grid[c.row][c.col]]]));
+  if (procesosStep2State.hfShared) procesosStep2State.hfShared.rebuildAndRecalculate();
+  await procesosSaveProyecto({ diseno_data: dd }, p);
+  if (procesosCurrentProyecto === p) renderProcesosStepContent();
+}
+const PROC_PIA_TD = 'style="padding:3px 8px;border-bottom:1px solid var(--border);text-align:left;vertical-align:middle"';
+const procesosPIATabla = (titulos, filas) => `<div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:12.5px;width:100%"><thead><tr>${titulos.map(t => `<th ${PROC_PIA_TD}>${t}</th>`).join('')}</tr></thead><tbody>${filas.map(f => `<tr>${f.map(x => `<td ${PROC_PIA_TD}>${x}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+function procesosPIAInput(hoja, ref, ancho) {
+  const v = procesosPIAVer(hoja, ref);
+  return `<input value="${esc(typeof v === 'number' ? String(Math.round(v * 100) / 100) : v)}" style="width:${ancho || 80}px;font-size:12.5px;padding:3px 6px;text-align:right" onchange="procesosPIACambiar('${hoja.replace(/'/g, "\\'")}','${ref}',this.value.trim().replace(',','.'))" />`;
+}
+function procesosPIASelect(hoja, ref, opciones) {
+  const v = String(procesosPIAVer(hoja, ref));
+  return `<select style="width:auto;font-size:12.5px;padding:3px 6px" onchange="procesosPIACambiar('${hoja.replace(/'/g, "\\'")}','${ref}',this.value)">${opciones.map(o => `<option value="${esc(o)}"${String(o) === v ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+}
+function procesosPIAEcuHtml(nombre, h, model) {
+  if (!model.cells.some(c => c.ref === 'F3' && c.pia === 'ecu')) return '';
+  const safe = nombre.replace(/'/g, "\\'"), ver = a1 => procesosPIAVer(nombre, a1), t = a1 => esc(procesosPIATxt(ver(a1)));
+  const perfiles = ['AG3', 'AG4', 'AG5'].map(ver).filter(Boolean);
+  const aMano = (h.celdasForzadas || []).filter(r => /^B([3-9]|1\d|2[0-6])$/.test(r)).length;
+  const horas = []; for (let i = 0; i < 24; i++) { const r = 3 + i; horas.push([String((7 + i) % 24).padStart(2, '0') + ':00', procesosPIAInput(nombre, 'B' + r), t('C' + r), t('D' + r)]); }
+  const abierto = !!(procesosStep2State.piaHoras || {})[nombre];
+  return `<div class="card" style="margin-bottom:10px">
+    <div class="card-label">Perfil de entrada y descarga</div>
+    <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;font-size:12.5px">
+      <div><div class="hint" style="margin:0 0 3px">Perfil del efluente que entra</div>${procesosPIASelect(nombre, 'F3', perfiles.length ? perfiles : [String(ver('F3'))])}</div>
+      <div><div class="hint" style="margin:0 0 3px">Horas de descarga (vacío = 24)</div>${procesosPIAInput(nombre, 'F5')}</div>
+      <div><div class="hint" style="margin:0 0 3px">Vuelco (h/d)</div><b>${t('F4')}</b></div>
+      <div><div class="hint" style="margin:0 0 3px">Caudal de descarga (m3/h)</div><b>${t('F6')}</b></div>
+      <div><div class="hint" style="margin:0 0 3px">Pico del perfil (× promedio)</div><b>${t('F7')}</b></div>
+      <div><div class="hint" style="margin:0 0 3px">Volumen máximo (m3)</div><b>${t('C62')}</b></div>
+    </div>
+    <p class="hint" style="margin:8px 0 0">Los perfiles son orientativos: ajustalos con mediciones.</p>
+    ${ver('E8') ? `<p style="font-size:12.5px;color:#b8860b;margin:6px 0 0">${esc(String(ver('E8')))}</p>` : ''}
+    ${aMano ? `<p style="font-size:12.5px;margin:6px 0 0">${aMano} hora${aMano === 1 ? '' : 's'} escrita${aMano === 1 ? '' : 's'} a mano: no sigue${aMano === 1 ? '' : 'n'} el perfil. <a href="#" onclick="procesosPIAPerfilReponer('${safe}');return false">Volver a completar con el perfil</a></p>` : ''}
+    <details style="margin-top:8px"${abierto ? ' open' : ''} ontoggle="(procesosStep2State.piaHoras=procesosStep2State.piaHoras||{})['${safe}']=this.open"><summary style="cursor:pointer;font-size:13px">Hora por hora (podés escribir el ingreso)</summary>${procesosPIATabla(['Hora', 'Ingreso (m3/h)', 'Volumen acumulado (m3)', 'Descarga (m3/h)'], horas)}</details>
+  </div>`;
+}
+function procesosPIAAireHtml() {
+  const HOJA = 'Requerimiento de aire', ver = a1 => procesosPIAVer(HOJA, a1), t = a1 => esc(procesosPIATxt(ver(a1)));
+  const va = r => ver('AZ' + r) !== 0;
+  const filas = [], conSoplante = new Set();
+  for (let r = 19; r <= 35; r++) {
+    if (!va(r) || !ver('A' + r)) continue;
+    if (ver('B' + r) === 'Sí' && Number(ver('C' + r)) > 0) conSoplante.add(Number(ver('D' + r)));
+    filas.push([esc(String(ver('A' + r))), procesosPIASelect(HOJA, 'B' + r, ['Sí', 'No']), r === 35 ? procesosPIAInput(HOJA, 'C35') : t('C' + r), procesosPIASelect(HOJA, 'D' + r, [1, 2, 3, 4]), r === 32 ? procesosPIAInput(HOJA, 'E32', 60) : t('E' + r), `<span class="hint" style="margin:0">${t('F' + r)}</span>`]);
+  }
+  const porSoplante = [1, 2, 3, 4].filter(g => conSoplante.has(g)).map(g => { const r = 42 + g;
+    return [`<b>Soplante ${g}</b>`, procesosPIASelect(HOJA, 'B' + r, ['Uno solo', '1 + 1', '2 + 1']), t('C' + r), procesosPIAInput(HOJA, 'D' + r), t('E' + r), `<span style="font-size:12px">${t('F' + r)}</span>`]; });
+  return `${procesosPIATabla(['Unidad que consume aire', '¿Sopla?', 'Aire (Sm3/h)', 'Soplante N°', 'Sumerg. (m)', 'De dónde sale'], filas)}
+    <p class="hint" style="margin:10px 0 4px">Las unidades con el mismo Soplante N° comparten un soplante. Aire total: <b>${t('C36')} Sm3/h</b>.</p>
+    ${porSoplante.length ? procesosPIATabla(['Soplante', 'Equipos', 'Aire (Sm3/h)', 'Adoptado en servicio', 'Sumerg. máx (m)', 'Qué se compra · avisos'], porSoplante) : '<p class="hint">Todavía no hay aire calculado.</p>'}`;
+}
+// Tarjeta del Paso 2 (debajo de las unidades): soplantes según la planilla
+function procesosPIAAireCardHtml(p) {
+  const st = procesosStep2State;
+  if (!procesosEsPlanillaPIA() || !((p.diseno_data || {}).orden || []).length) return '';
+  const ws = st.workbook.Sheets['Requerimiento de aire'];
+  if (!ws || String((ws.A18 || {}).v) !== 'Unidad que consume aire') return '';
+  let cuerpo = '';
+  if (st.aireAbierto) { try { cuerpo = procesosPIAAireHtml(); } catch (e) { cuerpo = `<p class="hint">No pude leer la hoja de aire: ${esc(e.message)}</p>`; } }
+  return `<div class="card" style="margin:10px 0"><div style="cursor:pointer" onclick="procesosStep2State.aireAbierto=${!st.aireAbierto};renderProcesosStepContent()"><div class="card-label" style="margin:0">${st.aireAbierto ? '▾' : '▸'} Aire y soplantes (según la planilla)</div></div>${cuerpo ? `<div style="margin-top:8px">${cuerpo}</div>` : ''}</div>`;
+}
+
+// ── Planilla PIA: qué celdas se cargan en cada hoja ──
+// MAIA ya conoce esta planilla: en las hojas sin encabezado "Parámetro/Valor" la detección genérica perdía los datos vacíos
+// (ecualizador, soplantes). Se reconocen por los rótulos, así aguanta que se corran filas. `pia` = se muestra en un cuadro propio.
+function procesosPIAInsumos(ws, range, cells) {
+  const txt = a1 => String((ws[a1] && ws[a1].v) ?? '').trim();
+  const nueva = (a1, label, extra) => { const a = XLSX.utils.decode_cell(a1), c = ws[a1];
+    return Object.assign({ ref: a1, row: a.r - range.s.r, col: a.c - range.s.c, label, simbolo: '', unidad: '', rango: '', rango_limite: '', notas: '', isFormula: !!(c && c.f != null) }, extra || {}); };
+  const sumar = (lista, nuevas) => { const ya = new Set(lista.map(c => c.ref)); return lista.concat(nuevas.filter(c => !ya.has(c.ref))); };
+  // solo la planilla PIA (tiene columnas auxiliares AW–AZ): los proyectos armados con otra planilla quedan como estaban
+  if (!Object.keys(ws).some(k => /^A[WXYZ]\d+$/.test(k))) return cells;
+  if (/^balance horario del ecualizador/i.test(txt('A1'))) {
+    const panel = /^perfil del efluente/i.test(txt('E3')), out = [];
+    if (panel) out.push(nueva('F3', 'Perfil del efluente que entra', { pia: 'ecu' }), nueva('F5', 'Horas de descarga del ecualizador (opcional: vacío = 24)', { unidad: 'h/d', pia: 'ecu' }));
+    for (let h = 0; h < 24; h++) { const r = 3 + h, hora = String((7 + h) % 24).padStart(2, '0') + ':00';
+      out.push(nueva('B' + r, 'Caudal de ingreso ' + hora, { unidad: 'm3/h', pia: 'ecu' }));
+      if (!panel) out.push(nueva('D' + r, 'Descarga ' + hora, { unidad: 'm3/h' })); }
+    for (let r = 53; r <= range.e.r + 1; r++) { const a = txt('A' + r), c = ws['C' + r];
+      if (!a || /^parámetro$/i.test(a) || (!c && !/^(forma|cómo|margen|largo|ancho|diámetro|densidad|caudal de aire)/i.test(a))) continue;
+      out.push(nueva('C' + r, a + (/^diámetro/i.test(a) ? ' (opcional)' : ''), { simbolo: txt('B' + r), unidad: txt('D' + r) })); }
+    return out;
+  }
+  if (txt('A18') === 'Unidad que consume aire') {
+    const out = [];
+    for (let r = 19; r <= 35; r++) out.push(nueva('B' + r, `Renglón ${r} · ¿sopla?`, { pia: 'aire' }), nueva('D' + r, `Renglón ${r} · soplante N°`, { pia: 'aire' }));
+    out.push(nueva('E32', 'Sumergencia del digestor (opcional)', { unidad: 'm' }));
+    if (txt('B42') === 'Equipos') for (let r = 43; r <= 46; r++) out.push(nueva('B' + r, `Soplante ${r - 42} · configuración`, { pia: 'aire' }), nueva('D' + r, `Soplante ${r - 42} · caudal adoptado en servicio (opcional)`, { unidad: 'Sm3/h', pia: 'aire' }));
+    return sumar(cells.map(c => /^C(19|2\d|3[0-5]|4[2-6])$/.test(c.ref) ? Object.assign({}, c, { pia: 'aire' }) : c), out);
+  }
+  // la DBO de salida de los biológicos trae el valor de diseño con una fórmula, pero es un dato que se puede elegir: que esté a la vista
+  cells = cells.map(c => /dbo.*salida/i.test(c.label) && /\$AQ\$75/.test(String((ws[c.ref] || {}).f || '')) ? Object.assign({}, c, { adoptada: true }) : c);
+  if (txt('A46') === 'Modelo elegido' && /membrana/i.test(txt('A45'))) return sumar(cells, [nueva('B46', 'Modelo de membrana elegido (opcional)'), nueva('C70', 'Preaireación · largo'), nueva('C71', 'Preaireación · ancho')]);
+  if (txt('A57') === 'BOD per solids') return sumar(cells, ['C56', 'C82', 'C83', 'C89'].map(a1 => nueva(a1, 'Coeficiente ' + (txt('B' + a1.slice(1)) || a1))));
+  return cells;
 }
 
 // ═══ Procesos IA · planilla PIA 4 y 5 (la del equipo de Procesos, con tren y filas que no aplican; la 5 admite hasta 4 efluentes) ═══
@@ -14548,6 +14683,7 @@ function procesosStep2BarraHtml(p, ordenadas) {
       ${n ? `<button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosStep2TrenAbrirDesdeActual()" title="Agregar o sacar unidades, serie o paralelo, material y forma. No se aplica hasta que lo confirmes">✎ Cambiar el tren</button><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosStep2ToggleBalanceTren()" title="Cómo entra y cómo sale cada parámetro en cada unidad">📊 Balance</button><input type="file" id="procesos-step2-imp-file" accept=".xlsx" style="display:none" onchange="procesosStep2ImportarExcel(this)" />` : ''}
       <details class="ps2-menu"><summary class="btn btn-secondary btn-sm" style="width:auto">⋯ Más</summary><div class="ps2-menu-caja">
         ${item('↻ Volver a sugerir el tren con IA', 'procesosStep2ReintentarSugerencia()', 'La IA propone el tren completo de nuevo. No se aplica hasta que lo confirmes')}
+        ${n && procesosEsPlanillaPIA() ? item('📗 Descargar planilla completada', 'procesosPIADescargarPlanilla()', 'La planilla de cálculo, con sus fórmulas, cargada con lo que hay en este proyecto') : ''}
         ${n ? item('📥 Descargar valores (Excel)', 'procesosStep2ExportarExcel()', 'Una hoja por unidad, con los valores actuales') : ''}
         ${n ? item('📤 Importar valores (Excel)', "document.getElementById('procesos-step2-imp-file').click()", 'Del mismo formato que baja Descargar. Antes de aplicar muestra qué cambia') : ''}
         ${n ? item('🗑 Borrar valores definidos', 'procesosStep2BorrarValores()', 'Se conservan el tren, las conexiones y las filas propias', 'var(--red)') : ''}
@@ -14848,7 +14984,7 @@ function procesosVistaBarraHtml(p) {
   const v = procesosVista(p), b = (k, t) => `<button class="btn btn-sm ${v === k ? 'btn-primary' : 'btn-secondary'}" style="width:auto" onclick="procesosSetVista('${k}')">${t}</button>`;
   return `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 6px">${b('adoptados', 'Valores adoptados')}${b('completa', 'Hoja completa')}</div>`;
 }
-const procesosEsAdoptada = (c, h) => !c.isFormula || !!c.extra || (h.fijados || []).includes(c.ref) || (h.celdasForzadas || []).includes(c.ref) || !!(h.formulas || {})[c.ref];
+const procesosEsAdoptada = (c, h) => !c.isFormula || !!c.extra || !!c.adoptada || (h.fijados || []).includes(c.ref) || (h.celdasForzadas || []).includes(c.ref) || !!(h.formulas || {})[c.ref];
 function procesosVerificacionesHtml(nombre, model, hf) {
   const lista = model.cells.filter(c => c.isFormula && (c.rango || c.rango_limite) && !procesosOcultasDe(nombre).has(c.ref)); if (!lista.length) return '';
   const probs = procesosStep2DetectarProblemas(nombre), otros = probs.filter(x => !lista.some(c => c.ref === x.ref));
@@ -17624,6 +17760,117 @@ async function procesosStep2ExportarExcel() {
   } catch (e) { showMsg(sid, 'error', '✕ No se pudo armar el Excel: ' + e.message); }
 }
 
+// ── Planilla PIA completada: se baja la planilla original y se le escriben las celdas que MAIA cambió (fórmulas, formato y macros quedan) ──
+// Se compara lo que tiene cargado MAIA contra la planilla tal como está en SharePoint: lo que difiere es lo que se escribe.
+function procesosPIACambios(wbOriginal) {
+  const st = procesosStep2State, p = procesosCurrentProyecto, dd = p.diseno_data || {};
+  (dd.orden || []).forEach(n => { try { procesosStep2GetHF(n); } catch (e) { /* la unidad no se pudo armar */ } });
+  procesosStep2GetSharedHF(); procesosPIARevisar();
+  const grillas = {}, modelos = {};
+  wbOriginal.SheetNames.forEach(n => { const m = procesosStep2BuildModel(wbOriginal.Sheets[n]); modelos[n] = m; grillas[n] = m.grid; });
+  const base = HyperFormula.buildFromSheets(grillas, { licenseKey: 'gpl-v3' });
+  const cambios = {}, avisos = [];
+  wbOriginal.SheetNames.forEach(n => {
+    const idx = st.sheetIndex[n], m = modelos[n], idb = base.getSheetId(n); if (idx == null || idb == null) return;
+    const h = (dd.hojas || {})[n];
+    if (h && (h.libre || h.modoCalculo)) { avisos.push(`"${n}" se calcula fuera de la planilla: no se copió.`); return; }
+    const propias = new Set(((st.hojaModels[n] || {}).cells || []).filter(c => c.extra).map(c => c.row + ',' + c.col));
+    const a = base.getSheetDimensions(idb), b = st.hfShared.getSheetDimensions(idx);
+    for (let row = 0; row < Math.max(a.height, b.height); row++) for (let col = 0; col < Math.max(a.width, b.width); col++) {
+      if (propias.has(row + ',' + col)) continue;
+      const antes = base.getCellSerialized({ sheet: idb, row, col }), ahora = st.hfShared.getCellSerialized({ sheet: idx, row, col });
+      if (antes === ahora || ((antes == null || antes === '') && (ahora == null || ahora === ''))) continue;
+      const vacio = ahora == null || ahora === '', eraFormula = typeof antes === 'string' && antes[0] === '=';
+      if (vacio && eraFormula) continue;   // nunca se borra una fórmula de la planilla
+      let v = ahora;
+      // una fórmula propia que apunta a una unidad que la planilla no tiene: va el valor
+      if (typeof v === 'string' && v[0] === '=' && (v.match(/'[^']+'!|[A-Za-zÀ-ÿ_][\wÀ-ÿ.]*!/g) || []).some(x => !wbOriginal.SheetNames.includes(x.slice(0, -1).replace(/^'|'$/g, '')))) {
+        const r = st.hfShared.getCellValue({ sheet: idx, row, col }); v = r == null || typeof r === 'object' ? '' : r; avisos.push(`Una fórmula de "${n}" usa una unidad que la planilla no tiene: quedó el valor.`);
+      }
+      (cambios[n] = cambios[n] || {})[XLSX.utils.encode_cell({ r: row + (m.r0 || 0), c: col + (m.c0 || 0) })] = v == null ? '' : v;
+    }
+  });
+  base.destroy();
+  const sinHoja = (dd.orden || []).filter(n => !wbOriginal.Sheets[n] && !(st.piaEspejo || {})[n] && ((dd.hojas || {})[n] || {}).tipo !== 'auxiliar');
+  if (sinHoja.length) avisos.push(`Sin hoja en la planilla (no se copiaron): ${sinHoja.join(', ')}.`);
+  return { cambios, avisos: [...new Set(avisos)] };
+}
+// Escribe valores dentro del .xlsx/.xlsm sin rehacerlo (así no se pierden formatos, listas ni macros)
+async function procesosXlsxEscribir(bytes, cambios, wbOriginal) {
+  const zip = await JSZip.loadAsync(bytes), NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const leer = async ruta => new DOMParser().parseFromString(await zip.file(ruta).async('string'), 'application/xml');
+  const guardar = (ruta, doc) => { let x = new XMLSerializer().serializeToString(doc); if (!x.startsWith('<?xml')) x = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + x; zip.file(ruta, x); };
+  const lista = (nodo, tag) => Array.from(nodo.getElementsByTagNameNS(NS, tag));
+  const libro = await leer('xl/workbook.xml'), rels = await leer('xl/_rels/workbook.xml.rels');
+  const rutas = {};
+  Array.from(rels.getElementsByTagName('Relationship')).forEach(r => { const t = r.getAttribute('Target'); rutas[r.getAttribute('Id')] = t.startsWith('/') ? t.slice(1) : 'xl/' + t; });
+  const hojas = {};
+  lista(libro, 'sheet').forEach(x => { hojas[x.getAttribute('name')] = rutas[x.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id')]; });
+  let n = 0;
+  for (const [nombre, celdas] of Object.entries(cambios)) {
+    const ruta = hojas[nombre]; if (!ruta || !zip.file(ruta)) continue;
+    const doc = await leer(ruta), datos = lista(doc, 'sheetData')[0];
+    const filas = new Map(lista(datos, 'row').map(r => [Number(r.getAttribute('r')), r]));
+    const maestrasBorradas = [];
+    const orden = Object.keys(celdas).map(a1 => Object.assign({ a1 }, XLSX.utils.decode_cell(a1))).sort((x, y) => x.r - y.r || x.c - y.c);
+    for (const { a1, r, c } of orden) {
+      let fila = filas.get(r + 1);
+      if (!fila) { fila = doc.createElementNS(NS, 'row'); fila.setAttribute('r', String(r + 1));
+        const sig = lista(datos, 'row').find(x => Number(x.getAttribute('r')) > r + 1); datos.insertBefore(fila, sig || null); filas.set(r + 1, fila); }
+      const hijas = lista(fila, 'c'); let cel = hijas.find(x => x.getAttribute('r') === a1);
+      if (!cel) { cel = doc.createElementNS(NS, 'c'); cel.setAttribute('r', a1);
+        fila.insertBefore(cel, hijas.find(x => XLSX.utils.decode_cell(x.getAttribute('r')).c > c) || null); fila.removeAttribute('spans'); }
+      const f0 = lista(cel, 'f')[0];
+      if (f0 && f0.getAttribute('t') === 'shared' && f0.getAttribute('ref')) maestrasBorradas.push(f0.getAttribute('si'));
+      while (cel.firstChild) cel.removeChild(cel.firstChild);
+      cel.removeAttribute('t'); cel.removeAttribute('cm'); cel.removeAttribute('vm');
+      const v = celdas[a1], hijo = (tag, texto, padre) => { const e = doc.createElementNS(NS, tag); if (texto != null) e.textContent = texto; (padre || cel).appendChild(e); return e; };
+      if (v === '' || v == null) { n++; continue; }
+      if (typeof v === 'number') hijo('v', String(v));
+      else if (typeof v === 'boolean') { cel.setAttribute('t', 'b'); hijo('v', v ? '1' : '0'); }
+      else if (v[0] === '=') hijo('f', v.slice(1));
+      else { cel.setAttribute('t', 'inlineStr'); const is = hijo('is'); const t = hijo('t', v, is); t.setAttribute('xml:space', 'preserve'); }
+      n++;
+    }
+    // si se pisó la celda que "presta" la fórmula a otras, cada una pasa a tener la suya
+    if (maestrasBorradas.length) lista(datos, 'c').forEach(cel => {
+      const f = lista(cel, 'f')[0]; if (!f || f.getAttribute('t') !== 'shared' || !maestrasBorradas.includes(f.getAttribute('si'))) return;
+      const propia = ((wbOriginal.Sheets[nombre] || {})[cel.getAttribute('r')] || {}).f;
+      const v = lista(cel, 'v')[0];
+      if (propia) { f.removeAttribute('t'); f.removeAttribute('si'); f.removeAttribute('ref'); f.textContent = propia; if (v) cel.removeChild(v); } else cel.removeChild(f);
+    });
+    guardar(ruta, doc);
+  }
+  // que Excel recalcule todo al abrir
+  let calc = lista(libro, 'calcPr')[0];
+  if (!calc) { calc = libro.createElementNS(NS, 'calcPr'); libro.documentElement.appendChild(calc); }
+  calc.setAttribute('fullCalcOnLoad', '1'); guardar('xl/workbook.xml', libro);
+  if (zip.file('xl/calcChain.xml')) {
+    zip.remove('xl/calcChain.xml');
+    zip.file('[Content_Types].xml', (await zip.file('[Content_Types].xml').async('string')).replace(/<Override[^>]*calcChain[^>]*\/>/, ''));
+    zip.file('xl/_rels/workbook.xml.rels', (await zip.file('xl/_rels/workbook.xml.rels').async('string')).replace(/<Relationship[^>]*calcChain[^>]*\/>/, ''));
+  }
+  return { bytes: await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), n };
+}
+async function procesosPIADescargarPlanilla() {
+  const p = procesosCurrentProyecto, st = procesosStep2State, sid = 'procesos-step2-status', ref = (p.diseno_data || {}).planilla;
+  if (!st.workbook || !ref || !ref.item_id) { alert('Todavía no se cargó la planilla de este proyecto.'); return; }
+  showMsg(sid, 'loading', 'Armando la planilla...');
+  try {
+    const token = await getMsToken();
+    const resp = await fetch(`https://graph.microsoft.com/v1.0/sites/${ref.site_id}/drive/items/${ref.item_id}/content`, { headers: { Authorization: 'Bearer ' + token } });
+    if (!resp.ok) throw new Error('No se pudo descargar la planilla desde SharePoint.');
+    const buf = await resp.arrayBuffer();
+    const original = XLSX.read(buf, { type: 'array', cellFormula: true });
+    if (procesosCurrentProyecto !== p) return;
+    const { cambios, avisos } = procesosPIACambios(original);
+    const { bytes, n } = await procesosXlsxEscribir(buf, cambios, original);
+    const ext = /\.xlsm$/i.test(ref.nombre || '') || Object.keys((await JSZip.loadAsync(buf)).files).includes('xl/vbaProject.bin') ? 'xlsm' : 'xlsx';
+    cotizDescargarBlob(new Blob([bytes], { type: ext === 'xlsm' ? 'application/vnd.ms-excel.sheet.macroEnabled.12' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `${cotizSanitizeNombre(p.nombre || 'Proyecto')} - planilla de cálculo.${ext}`);
+    showMsg(sid, avisos.length ? 'error' : 'success', `✓ Planilla descargada (${n} celdas cargadas).${ext === 'xlsm' ? ' Habilitá las macros al abrirla.' : ''}${avisos.length ? ' Ojo: ' + avisos.join(' ') : ''}`);
+  } catch (e) { console.warn(e); showMsg(sid, 'error', '✕ No se pudo armar la planilla: ' + e.message); }
+}
+
 // ── Importar valores y fórmulas desde el Excel que baja "Descargar valores" ──
 // Lee ese mismo Excel (una hoja por unidad: A1 = nombre de la unidad y, desde el encabezado Ref / Parámetro / Valor, una fila por celda) y cruza cada fila con la celda de la unidad por su REF. Solo se leen las hojas que son unidades
 // del tren del Paso 2; las demás se ignoran (y se avisa). Antes de aplicar muestra qué cambia (ahora → Excel) y deja destildar filas.
@@ -18203,6 +18450,8 @@ function procesosStep2RenderHojaPanel() {
     if (enPlantaCompacta) infoLineas.push(`🏭 ${esc(h.plantaCompacta.modelo)}`);
     { const usa = typeof formulaRaw === 'string' && formulaRaw[0] === '=' ? procesosStep2UnidadesReferidas(nombre, { hojas: Object.assign({}, (p.diseno_data || {}).hojas, { [nombre]: { formulas: { x: formulaRaw } } }) }) : []; if (usa.length) infoLineas.push(`🔗 usa valores de: ${usa.map(esc).join(', ')}`); }
     if (rangoTxt) infoLineas.push(esc(rangoTxt));
+    // aviso de la planilla al lado de la DBO de salida de los biológicos (columna G)
+    if (!c.extra && /dbo.*salida/.test(procesosNormTxt(c.label)) && procesosEsPlanillaPIA()) { const nota = String(procesosPIAVer(nombre, XLSX.utils.encode_cell({ r: c.row + (model.r0 || 0), c: 6 }))); if (nota) infoLineas.push(`<span${/⚠/.test(nota) ? ' style="color:#b8860b"' : ''}>${esc(nota)}</span>`); }
     const fijada = (h.fijados || []).includes(c.ref);
     if (fijada) infoLineas.push('<b style="color:#8a6d00">🔒 Fijado por el diseñador</b>');
     if (c.notaLibre) infoLineas.push('💬 ' + esc(c.notaLibre));
@@ -18253,7 +18502,7 @@ function procesosStep2RenderHojaPanel() {
   model.cells.filter(c => c.extra && !ordenFilas.includes(c)).sort((a, b) => a.slot - b.slot).forEach(ponerFila);
   const vista = h.modoCalculo ? 'todo' : procesosVista(p);
   const noPIA = procesosPIAFilasNoAplican(nombre);
-  const filasVisibles = ordenFilas.filter(c => !noPIA.has(c.ref) && (verOcultas || !ocultasH.includes(c.ref)) && (vista !== 'adoptados' || procesosEsAdoptada(c, h) || !!mapaPorCelda[c.ref]));
+  const filasVisibles = ordenFilas.filter(c => !c.pia && !noPIA.has(c.ref) && (verOcultas || !ocultasH.includes(c.ref)) && (vista !== 'adoptados' || procesosEsAdoptada(c, h) || !!mapaPorCelda[c.ref]));
   const nOcultasVisibles = ordenFilas.filter(c => ocultasH.includes(c.ref)).length;
 
   const dd0 = p.diseno_data || {};
@@ -18298,6 +18547,7 @@ function procesosStep2RenderHojaPanel() {
       ` : ''}
       ${h.libre ? procesosLibreCabeceraHtml(nombre, h) : ''}
       ${bannerDefinir}
+      ${procesosEsPlanillaPIA() && !h.modoCalculo && !h.libre ? `${/OJO/.test(String(procesosPIAVer(nombre, 'G2'))) ? `<p style="font-size:12.5px;color:#b8860b;margin:0 0 8px">${esc(String(procesosPIAVer(nombre, 'G2')))}</p>` : ''}${procesosPIAEcuHtml(nombre, h, model)}${procesosPIAHoja(nombre) === 'Requerimiento de aire' ? `<div class="card" style="margin-bottom:10px">${procesosPIAAireHtml()}</div>` : ''}` : ''}
       ${h.modoCalculo ? '<details style="margin-bottom:8px"><summary style="cursor:pointer;font-size:13px">Ver como hoja de cálculo</summary>' : procesosVistaBarraHtml(p)}
       <label>${vista === 'adoptados' ? 'Valores de entrada de la unidad' : 'Datos de la hoja' + (h.libre ? '' : ' (en el orden del Excel)')}</label>
       ${nOcultasVisibles ? `<p class="hint" style="margin:0 0 6px">${nOcultasVisibles} fila${nOcultasVisibles === 1 ? '' : 's'} oculta${nOcultasVisibles === 1 ? '' : 's'}. <a href="#" onclick="procesosStep2ToggleVerOcultas('${safe}');return false">${verOcultas ? 'Dejar de mostrar' : 'Mostrar'}</a></p>` : ''}
