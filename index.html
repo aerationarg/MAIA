@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.1";
+  const APP_VERSION = "v.2";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -362,6 +362,8 @@
     .p1-no th, .p1-no td { opacity: .55; text-decoration: line-through; }
     .p1-cant { font-size: 12px; color: var(--text2); display: flex; gap: 4px; align-items: center; }
     .p1-agregar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; } .p1-agregar select { width: auto; margin: 0; }
+    .p1-quitar { background: none; border: none; padding: 0 2px; width: auto; color: var(--text2); font-size: 11.5px; font-weight: 400; cursor: pointer; } .p1-quitar:hover { color: var(--red); }
+    .p1-nota { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; border-left: 3px solid var(--blue); padding: 4px 8px; margin-bottom: 6px; font-size: 13px; }
     .p1-lista { margin: 4px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.5; }
     .ps2-pop-fondo { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 9000; display: flex; align-items: center; justify-content: center; padding: 12px; }
     .ps2-pop { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; width: min(1180px, 100%); height: min(92vh, 900px); display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,.35); }
@@ -10965,7 +10967,9 @@ function procesosP1ResumenHtml(p) {
     ['A garantizar', campos['Valores de salida a garantizar']],
     ['Se diseña para', campos['Valores de diseño']],
     ['Alcance', campos['Alcance pedido']],
+    ['Factor de pico', campos['Factor de pico']],
     ['Restricciones', campos['Restricciones']],
+    ['Indicaciones tuyas', campos['Indicaciones del diseñador (valen más que lo que pida el cliente)']],
     ['Equipos o marcas', campos['Equipos o marcas pedidas']],
     ['Tren', tren],
   ].filter(x => x[1]);
@@ -11106,6 +11110,23 @@ function procesosP1Garantia(norma, cliente, diseno) {
   if (d) return num(h) != null && num(d) != null && num(h) < num(d) ? h : cliente;
   return h !== '' ? h : diseno;
 }
+// Lo que ya quedó definido en Bases de diseño y también suele aparecer como criterio general
+const PROC_P1_DEFINIDOS = [   // [fila de Bases, nombre, unidad, solo si alguien lo cargó, cómo puede llamarse el criterio]
+  ['2|caudal diario de diseno', 'Caudal diario de diseño', 'm3/d', '', t => /caudal/.test(t) && /diario|de diseno/.test(t) && !/pico|horari|maxim|bomb|aire|lodo|recircul/.test(t)],
+  ['2|factor de pico', 'Factor de pico', '', '2|factor de pico', t => /factor (de )?pico/.test(t)],
+  ['2|caudal horario pico', 'Caudal horario pico', 'm3/h', '2|factor de pico', t => /caudal.*pico/.test(t) && !/bomb|aire/.test(t)],
+  ['2|horas de vuelco dia', 'Horas de vuelco por día', 'h/d', '2|horas de vuelco dia', t => /horas?( diarias)? de vuelco/.test(t)],
+];
+const procesosP1Num = v => String(+v.toPrecision(4)).replace('.', ',');
+function procesosP1Definidos(L, pia) {
+  const n = procesosP1Cantidad(L), cols = 'BCDE'.slice(0, n).split('');
+  return PROC_P1_DEFINIDOS.map(([id, nombre, unidad, pide, es]) => {
+    const f = L.filas.porId[id]; if (!f || (pide && !cols.some(c => pia.celdas[pide + '@' + c] !== undefined))) return null;
+    const valor = L.val((n > 1 ? 'F' : 'B') + (f.r + 1)); if (typeof valor !== 'number' || !(valor > 0)) return null;
+    const fuente = cols.map(c => ((pia.meta || {})[(pide || id) + '@' + c] || {}).f).find(Boolean) || '';
+    return { nombre, unidad, es, valor: +valor.toPrecision(4), fuente };
+  }).filter(Boolean);
+}
 function procesosP1Derivar(p) {
   const L = procesosP1Leer(), info = Object.assign({}, p.info_cliente), pia = info.pia, { val, filas } = L;
   const de = (id, col) => { const f = filas.porId[id]; return f ? val(col + (f.r + 1)) : ''; };
@@ -11142,6 +11163,8 @@ function procesosP1Derivar(p) {
   if (garantizados.length && !info.sin_vuelco) campos['Valores de salida a garantizar'] = garantizados.join('; ');
   const disenos = limites.filter(x => x.diseno !== '' && String(x.diseno) !== String(x.v)).map(x => `${x.f.label}: ${x.diseno} ${x.u}`);
   if (disenos.length && !info.sin_vuelco) campos['Valores de diseño'] = disenos.join('; ');
+  procesosP1Definidos(L, pia).filter(d => d.nombre !== 'Caudal diario de diseño').forEach(d => { campos[d.nombre] = `${procesosP1Num(d.valor)} ${d.unidad}`.trim(); });
+  if ((info.notas || []).length) campos['Indicaciones del diseñador (valen más que lo que pida el cliente)'] = info.notas.map(x => x.texto).join(' · ');
   info.campos = campos; info.corrientes = corrientes;
   p.info_cliente = info;
 }
@@ -11165,11 +11188,24 @@ function procesosP1GeneralInput(clave, v) {
 }
 function procesosP1Agregar(files) { procesosStep1HandleFiles(files); }
 function procesosP1VerNota() { procesosP1Nota = !procesosP1Nota; renderProcesosStepContent(); }
+// Mientras se escribe no se redibuja (se perdería el foco): solo se habilita el botón de analizar
+function procesosP1Escribir(v) {
+  procesosStep1TextoLibre = v;
+  const b = document.getElementById('p1-analizar'), notas = (procesosCurrentProyecto.info_cliente || {}).notas || [];
+  if (b) b.disabled = !(v.trim() || procesosStep1Files.length || procesosStep1SpFolder || notas.some(x => !x.analizada));
+}
+function procesosP1Notas(p, notas) { p.info_cliente = Object.assign({}, p.info_cliente, { notas }); procesosP1Cambiar(p, []); renderProcesosStepContent(); }
+function procesosP1NotaGuardar() {
+  const p = procesosCurrentProyecto, texto = (procesosStep1TextoLibre || '').trim(); if (!texto) return;
+  procesosStep1TextoLibre = ''; procesosP1Nota = false;
+  procesosP1Notas(p, (p.info_cliente.notas || []).concat({ texto, fecha: new Date().toLocaleDateString('es-AR'), analizada: false }));
+}
+function procesosP1NotaQuitar(i) { const p = procesosCurrentProyecto; procesosP1Notas(p, (p.info_cliente.notas || []).filter((x, k) => k !== i)); }
 function procesosP1Borrar() {
   const p = procesosCurrentProyecto;
   if (!confirm('¿Borrar todos los datos del Paso 1 de este proyecto (lo analizado y lo que completaste a mano)?')) return;
   const st = procesosStep2State; Object.assign(st, { hfShared: null, hfInstances: {}, sheetIndex: {}, hojaModels: {}, piaHf: null });
-  const info = Object.assign({}, p.info_cliente, { pia: { celdas: {}, meta: {} }, campos: {}, corrientes: [], archivos_analizados: [], sin_vuelco: false, carpeta_cliente: null });
+  const info = Object.assign({}, p.info_cliente, { pia: { celdas: {}, meta: {} }, campos: {}, corrientes: [], archivos_analizados: [], notas: [], sin_vuelco: false, carpeta_cliente: null });
   procesosSaveProyecto({ info_cliente: info }, p).then(() => { if (procesosCurrentProyecto === p) renderProcesosStepContent(); });
 }
 
@@ -11178,7 +11214,9 @@ async function procesosP1Analizar() {
   const p = procesosCurrentProyecto, statusId = 'procesos-step1-status';
   procesosStep1PendingRetry = null; procesosStep1PendingNormativa = null;
   try {
-    const contentItems = await procesosStep1Contenidos(statusId);
+    const contentItems = (await procesosStep1Contenidos(statusId)).filter(c => c.nombre !== 'Descripción escrita a mano');
+    const indicaciones = ((p.info_cliente || {}).notas || []).filter(x => !x.analizada).map(x => x.texto).concat((procesosStep1TextoLibre || '').trim() || []);
+    if (indicaciones.length) contentItems.push({ nombre: 'Descripción escrita a mano', block: { type: 'text', text: 'INDICACIONES DEL DISEÑADOR (las escribió quien diseña la planta; pueden traer datos o decisiones, y si contradicen lo que pide el cliente valen estas):\n' + indicaciones.join('\n') } });
     if (!contentItems.length) throw new Error('Adjuntá un archivo, elegí una carpeta o escribí una nota primero.');
     procesosStep1ContextoAnalisis = { modo: 'sumar', nombres: contentItems.map(c => c.nombre) };
     showMsg(statusId, 'loading', 'Buscando documentos de referencia...');
@@ -11196,7 +11234,9 @@ function procesosP1Prompt() {
 
 REGLAS
 - Poné solo lo que dicen los documentos. Si para poder dimensionar hace falta un dato que no está y hay un valor de criterio razonable, proponelo con "supuesto": true y explicá en "fuente" de dónde sale. Si no, dejalo en null.
-- Efluentes cloacales: NO propongas pH, DQO, DBO, SST, NTK ni fósforo (la planilla ya trae los típicos).
+- LO QUE INFORMA EL CLIENTE TIENE PRIORIDAD SIEMPRE: cargá en "parametros" TODOS los parámetros de entrada que figuren en sus documentos (revisá las tablas del pliego fila por fila), también en efluentes cloacales y aunque parezcan valores típicos. Equivalencias: DBO5 = DBO; sólidos suspendidos totales = SST; nitrógeno o nitrógeno total = NTK; grasas y aceites = SSEE. Si dan un rango (ej. pH 6 a 9), poné el valor central y escribí el rango en "fuente". Si la unidad no se puede convertir a la de la lista, no lo cargues y anotalo en "observaciones".
+- Solo en efluentes cloacales y solo cuando el dato NO está en los documentos: no estimes pH, DQO, DBO, SST, NTK ni fósforo (la planilla ya trae los típicos).
+- Las "indicaciones del diseñador", si vienen, las escribió quien diseña la planta: si contradicen lo que pide el cliente, valen las del diseñador (anotalo en "Restricciones").
 - Cada número va en la unidad indicada entre corchetes (convertí si hace falta). Sin separador de miles y con punto decimal.
 - NO escribas límites de normativa: la planilla los pone según ubicación y vuelco. En "limites_del_cliente" poné solo límites propios que el cliente o su pliego exijan.
 - Puede haber de 1 a 4 efluentes distintos (por ejemplo cloacal e industrial, con caudal o calidad propios).
@@ -11287,8 +11327,12 @@ function procesosP1Recibir(p, ex, contentItems) {
   const general = Object.assign({}, pia.general);
   PROC_P1_GENERAL.forEach(k => { const v = String((ex.proyecto || {})[k] || '').trim(); if (v && !String(general[k] || '').includes(v)) general[k] = general[k] ? general[k] + ' · ' + v : v; });
   const textos = a => (Array.isArray(a) ? a : []).map(x => String(x || '').trim()).filter(Boolean);
-  procesosP1Cambiar(p, cambios, { nombres, general, preguntas: textos(ex.preguntas_cliente), observaciones: textos(ex.observaciones) });
   const hoy = new Date().toLocaleDateString('es-AR');
+  // las notas quedan guardadas con el proyecto, ya analizadas
+  const escrita = (procesosStep1TextoLibre || '').trim();
+  const notas = (p.info_cliente.notas || []).map(x => Object.assign({}, x, { analizada: true })).concat(escrita ? [{ texto: escrita, fecha: hoy, analizada: true }] : []);
+  p.info_cliente = Object.assign({}, p.info_cliente, { notas });
+  procesosP1Cambiar(p, cambios, { nombres, general, preguntas: textos(ex.preguntas_cliente), observaciones: textos(ex.observaciones) });
   const ctx = procesosStep1ContextoAnalisis || { nombres: [] };
   const ahora = contentItems.filter(it => (ctx.nombres || []).includes(it.nombre) && it.nombre !== 'Descripción escrita a mano').map(it => ({ nombre: it.nombre, fecha: hoy }));
   const info = Object.assign({}, p.info_cliente, {
@@ -11326,8 +11370,10 @@ function procesosP1Campo(L, pia, f, col, opts) {
     const lista = actual && !opts.opciones.includes(actual) ? [actual, ...opts.opciones] : opts.opciones;
     return `<select ${attrs}><option value="">${esc(opts.vacio || '—')}</option>${lista.map(o => `<option${o === actual ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
   }
-  // sin cargar: se muestra en gris lo que la planilla usa igual (típico cloacal, límite de la norma, valor por defecto)
-  return `<input ${attrs} value="${esc(puesto ? fmt(valor) : '')}" placeholder="${esc(!puesto && calculado !== '' ? fmt(calculado) : '')}" inputmode="${opts.texto ? 'text' : 'decimal'}">`;
+  // sin cargar: se muestra en gris lo que la planilla usa igual (típico cloacal, valor por defecto). En la salida (opts.mostrar) va escrito:
+  // ese valor ya es el que se usa; si se borra vuelve el calculado
+  const visible = puesto ? fmt(valor) : opts.mostrar && calculado !== '' ? fmt(calculado) : '';
+  return `<input ${attrs} value="${esc(visible)}" placeholder="${esc(!puesto && calculado !== '' ? fmt(calculado) : '')}" inputmode="${opts.texto ? 'text' : 'decimal'}">`;
 }
 function procesosP1Html(p) {
   const L = procesosP1Leer(), info = p.info_cliente || {}, pia = info.pia || { celdas: {}, meta: {} }, { val, filas } = L;
@@ -11367,17 +11413,23 @@ function procesosP1Html(p) {
   const prov = String(val('B' + (F('4|provincia o pais').r + 1)) || '');
   const agregarIds = ['4|agregar a garantizar', '4|agregar a garantizar 2', '4|agregar a garantizar 3'];
   const t2 = procesosPIATren2(procesosStep2State.workbook);
-  const salida = filas.lista.filter(f => f.sec === 4 && L.formula('H' + (f.r + 1)) && aplica(f)).map(f => {
+  const filasSalida = filas.lista.filter(f => f.sec === 4 && L.formula('H' + (f.r + 1)) && aplica(f));
+  const huecoDe = rotulo => agregarIds.find(id => procesosNormTxt(pia.celdas[id + '@B'] || '') === procesosNormTxt(rotulo));
+  const quitar = (id, texto) => `<button type="button" class="p1-quitar" title="Sacarlo de la tabla (lo sumaste vos o la IA)" onclick="procesosP1Input('${id}','B','')">✕ ${texto}</button>`;
+  const salida = filasSalida.map(f => {
     const no = String(val('I' + (f.r + 1))) === 'No', segun = val('H' + (f.r + 1)), a = f.r + 1, puesto = pia.celdas[f.id + '@B'] !== undefined;
-    return `<tr class="${no ? 'p1-no' : ''}"><th>${esc(f.label)}</th><td>${C(f.id, 'B', { texto: true })}</td><td class="p1-u">${esc(val('G' + a))}</td><td class="p1-u">${esc(num(segun))}${puesto ? ' · <b>cambiado</b>' : ''}</td>${t2 ? `<td>${C(f.id, 'D', { texto: true })}</td>` : ''}<td style="text-align:center"><input type="checkbox" style="width:auto" ${no ? '' : 'checked'} title="¿Se garantiza?" onchange="procesosP1Input('${f.id}','I',this.checked?'':'No')"></td></tr>`;
+    return `<tr class="${no ? 'p1-no' : ''}"><th>${esc(f.label)}${huecoDe(f.label) ? ' ' + quitar(huecoDe(f.label), 'quitar') : ''}</th><td>${C(f.id, 'B', { texto: true, mostrar: true })}</td><td class="p1-u">${esc(val('G' + a))}</td><td class="p1-u">${esc(num(segun))}${puesto ? ' · <b>cambiado</b>' : ''}</td>${t2 ? `<td>${C(f.id, 'D', { texto: true })}</td>` : ''}<td style="text-align:center"><input type="checkbox" style="width:auto" ${no ? '' : 'checked'} title="¿Se garantiza?" onchange="procesosP1Input('${f.id}','I',this.checked?'':'No')"></td></tr>`;
   }).join('');
-  const yaElegidos = agregarIds.filter(id => pia.celdas[id + '@B'] !== undefined);
-  const libre = agregarIds.find(id => pia.celdas[id + '@B'] === undefined);
-  const agregar = yaElegidos.concat(libre ? [libre] : []).map(id => C(id, 'B', { opciones: procesosP1Lista('Listas', 'AI'), vacio: '+ Agregar a garantizar', texto: true })).join(' ');
+  const libre = agregarIds.find(id => pia.celdas[id + '@B'] === undefined), enTabla = new Set(filasSalida.map(f => procesosNormTxt(f.label)));
+  // los agregados que no aparecen como fila se pueden quitar igual; el desplegable ofrece solo lo que todavía no está
+  const sinFila = agregarIds.filter(id => pia.celdas[id + '@B'] !== undefined && !enTabla.has(procesosNormTxt(pia.celdas[id + '@B'])));
+  const agregar = sinFila.map(id => quitar(id, esc(pia.celdas[id + '@B']))).join(' ')
+    + (libre ? C(libre, 'B', { opciones: procesosP1Lista('Listas', 'AI').filter(o => !enTabla.has(procesosNormTxt(o))), vacio: '+ Agregar otro parámetro a la tabla', texto: true }) : '');
 
   const analizados = info.archivos_analizados || [];
   const pendientes = procesosStep1Files;
-  const hayNuevo = pendientes.length || procesosStep1SpFolder || (procesosStep1TextoLibre || '').trim();
+  const notas = info.notas || [];
+  const hayNuevo = pendientes.length || procesosStep1SpFolder || (procesosStep1TextoLibre || '').trim() || notas.some(x => !x.analizada);
   const lista = (t, items) => items && items.length ? `<div class="card" style="margin-bottom:10px"><div class="card-label">${t}</div><ul class="p1-lista">${items.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '';
 
   return `
@@ -11390,10 +11442,12 @@ function procesosP1Html(p) {
       <input type="file" id="procesos-file-input" multiple accept=".pdf,.jpg,.jpeg,.png" style="display:none" onchange="procesosP1Agregar(this.files)" />
       <button class="btn btn-secondary btn-sm" onclick="procesosStep1SelectFolder()">Carpeta de SharePoint</button>
       <button class="btn btn-secondary btn-sm" onclick="procesosP1VerNota()">✎ Nota</button>
-      <button class="btn btn-primary btn-sm" ${hayNuevo ? '' : 'disabled'} onclick="procesosP1Analizar()">✦ ${analizados.length ? 'Sumar lo nuevo a lo analizado' : 'Analizar con IA'}</button>
+      <button class="btn btn-primary btn-sm" id="p1-analizar" ${hayNuevo ? '' : 'disabled'} onclick="procesosP1Analizar()">✦ ${analizados.length ? 'Sumar lo nuevo a lo analizado' : 'Analizar con IA'}</button>
     </div>
     ${procesosStep1ChipsHtml(analizados, ' <b>nueva</b>')}
-    ${procesosP1Nota || (procesosStep1TextoLibre || '').trim() ? `<textarea rows="3" style="margin-bottom:8px" placeholder="Ej: planta láctea, 50 m3/día, DBO 2000 mg/L, vuelca a colectora..." oninput="procesosStep1TextoLibre=this.value" onchange="renderProcesosStepContent()">${esc(procesosStep1TextoLibre)}</textarea>` : ''}
+    ${notas.map((x, i) => `<div class="p1-nota"><span>✎ ${esc(x.texto)}${x.analizada ? '' : ' <b>sin analizar</b>'}</span><button type="button" class="p1-quitar" title="Quitar la nota" onclick="procesosP1NotaQuitar(${i})">✕</button></div>`).join('')}
+    ${procesosP1Nota || (procesosStep1TextoLibre || '').trim() ? `<textarea rows="3" id="p1-nota-texto" style="margin-bottom:6px" placeholder="Ej: quiero la planta en hormigón, no compacta. O datos sueltos: 50 m3/día, DBO 2000 mg/L..." oninput="procesosP1Escribir(this.value)">${esc(procesosStep1TextoLibre)}</textarea>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosP1NotaGuardar()">Guardar nota</button><span class="hint" style="margin:0">La IA la respeta en todo el proyecto, aunque el cliente pida otra cosa. Si trae datos para completar, apretá «${analizados.length ? 'Sumar lo nuevo' : 'Analizar con IA'}».</span></div>` : ''}
     <p class="hint" style="margin:0 0 8px">Podés sumar archivos cuando quieras: lo nuevo se agrega a lo que ya está y lo que editaste a mano no se pisa. En naranja, lo que la IA supuso.</p>
     <div id="procesos-step1-status"></div>
     ${procesosStep1PendingRetry ? procesosStep1ChooserHtml() : ''}
@@ -11441,7 +11495,7 @@ function procesosP1Html(p) {
 
     ${sinVuelco ? '' : `<div class="card" style="margin-bottom:10px">
       <div class="card-label">Salida que se garantiza</div>
-      ${t2 ? `<p class="hint" style="margin:0 0 6px">Se diseña al <span style="display:inline-block;width:64px">${C('4|valor de diseno de la norma', 'B')}</span> % del límite. Se garantiza el límite de la norma, o lo que exija el cliente si es más estricto.</p>` : ''}
+      ${t2 ? `<p class="hint" style="margin:0 0 6px">Se diseña al <span style="display:inline-block;width:64px">${C('4|valor de diseno de la norma', 'B', { mostrar: true })}</span> % del límite. Se garantiza el límite de la norma, o lo que exija el cliente si es más estricto.</p>` : ''}
       <div class="p1-scroll"><table class="p1-tabla p1-salida">
         <thead><tr><th>Parámetro</th><th>${t2 ? 'Valor de diseño' : 'Límite a usar'}</th><th></th><th>Según norma</th>${t2 ? '<th>Exige el cliente</th>' : ''}<th>Se garantiza</th></tr></thead>
         <tbody>${salida || '<tr><td colspan="6" class="hint">Completá ubicación, vuelco y rubro para ver los límites.</td></tr>'}</tbody>
@@ -14327,9 +14381,29 @@ function procesosModoBarraHtml(p) {
 
 // ── Criterios generales del proyecto ──
 function procesosCriterios(p) { const c = ((p && p.diseno_data) || {}).criterios; return c && Array.isArray(c.items) ? c : { items: [], confirmados: false }; }
+// Bases de diseño manda: un criterio que propuso la IA y quedó distinto se corrige con ese valor (lo que la persona escribió se respeta y se avisa)
+function procesosCriteriosDeBases(p) {
+  if (!procesosP1Activo(p) || !procesosStep2State.workbook || !procesosEsPlanillaPIA()) return [];
+  try { procesosPIARevisar(); return procesosP1Definidos(procesosP1Leer(), p.info_cliente.pia); } catch (e) { console.warn('No se pudo leer Bases de diseño:', e.message); return []; }
+}
+function procesosCriterioDistinto(i, definidos) {
+  const d = definidos.find(x => x.es(procesosNormTxt(i.nombre))); if (!d) return null;
+  const v = procesosNumeroDe(String(i.valor || ''));
+  return v != null && Math.abs(v - d.valor) <= d.valor * 0.005 ? null : d;
+}
+function procesosCriteriosConBases(items, definidos) {
+  let cambio = false;
+  const out = items.map(i => {
+    const d = i.editado ? null : procesosCriterioDistinto(i, definidos); if (!d) return i;
+    cambio = true;
+    return Object.assign({}, i, { valor: procesosP1Num(d.valor), unidad: d.unidad, motivo: ('De Bases de diseño (Paso 1)' + (d.fuente ? ': ' + d.fuente : '')).slice(0, 300) });
+  });
+  return { items: out, cambio };
+}
 function procesosCriteriosTxt(p) {
   const c = procesosCriterios(p); if (!c.confirmados || !c.items.length) return '';
-  return '\n\nCRITERIOS GENERALES DEL PROYECTO (confirmados por el diseñador: respetalos en todas las unidades; si alguno impide cumplir un rango o un requerimiento, NO te apartes de él: avisalo en "reply" y proponé alternativas):\n' + c.items.filter(i => i.nombre).map(i => '- ' + procesosCriterioTxt(i)).join('\n') + '\n';
+  const items = procesosCriteriosConBases(c.items, procesosCriteriosDeBases(p)).items;
+  return '\n\nCRITERIOS GENERALES DEL PROYECTO (confirmados por el diseñador: respetalos en todas las unidades; si alguno impide cumplir un rango o un requerimiento, NO te apartes de él: avisalo en "reply" y proponé alternativas):\n' + items.filter(i => i.nombre).map(i => '- ' + procesosCriterioTxt(i)).join('\n') + '\n';
 }
 async function procesosCriteriosGuardar(cambios, p0) {
   const p = p0 || procesosCurrentProyecto;
@@ -14361,7 +14435,9 @@ async function procesosCriteriosProponer() {
     const dd = p.diseno_data || {}, previos = procesosCriterios(p).items.filter(i => i.editado && i.nombre);
     const tren = (dd.orden || []).filter(n => dd.hojas && dd.hojas[n] && dd.hojas[n].seleccionada).map(n => { const h = dd.hojas[n]; return `- ${n}${h.material ? ' (' + (PROCESOS_MATERIALES[h.material] || h.material) + (h.geometria ? ', ' + (PROCESOS_GEOMETRIAS[h.geometria] || h.geometria) : '') + ')' : ''}`; }).join('\n');
     let lecciones = ''; try { lecciones = procesosResumenLecciones(await procesosGetLecciones()); } catch (e) { /* sin lecciones */ }
-    const prompt = `Antes de dimensionar las unidades de una planta de tratamiento, proponé los CRITERIOS GENERALES DE DISEÑO del proyecto: solo las decisiones transversales que afectan a varias unidades y que conviene que el diseñador confirme primero (entre 6 y 12). Por ejemplo: caudal de diseño y factor de pico, horas de vuelco, temperaturas de invierno y verano, altitud, líneas y redundancia, equipos de reserva, material y forma constructiva (de los tanques: lo que se compra hecho no lleva), alturas máximas o restricciones de terreno, margen sobre rangos, calidad de salida buscada respecto del límite legal. NO propongas parámetros propios de una sola unidad (se definen después, unidad por unidad). No inventes datos del cliente: si falta un dato, proponelo como "Suposición:" o ponelo en "preguntas".\n${PROC_REGLA_DATOS_PROYECTO} No propongas habitantes ni dotación como criterio si el caudal ya está definido.\n\nDATOS DEL PROYECTO:\n${procesosResumenCampos(p)}\n\n${procesosRequerimientosDisenoTxt(p, 'tren') || ''}\nTREN DE TRATAMIENTO:\n${tren || '(todavía sin definir)'}\n\n${procesosChatGeneralResumenTxt(p) || ''}${lecciones ? '\nLecciones aprendidas de la empresa:\n' + lecciones : ''}${previos.length ? '\n\nEl diseñador ya cargó o corrigió estos criterios: NO los cambies ni los repitas:\n' + previos.map(i => '- ' + procesosCriterioTxt(i)).join('\n') : ''}${procesosParametrosPlanillaTxt(p)}\n\nCada criterio es un PARÁMETRO: su nombre técnico, su símbolo, su valor y su unidad por separado. No inventes títulos descriptivos.`;
+    const definidos = procesosCriteriosDeBases(p);
+    const definidosTxt = definidos.length ? '\n\nVALORES YA DEFINIDOS EN BASES DE DISEÑO (usalos TAL CUAL: no propongas otros):\n' + definidos.map(d => `- ${d.nombre}: ${procesosP1Num(d.valor)} ${d.unidad}${d.fuente ? ' (' + d.fuente + ')' : ''}`).join('\n') : '';
+    const prompt = `Antes de dimensionar las unidades de una planta de tratamiento, proponé los CRITERIOS GENERALES DE DISEÑO del proyecto: solo las decisiones transversales que afectan a varias unidades y que conviene que el diseñador confirme primero (entre 6 y 12). Por ejemplo: caudal de diseño y factor de pico, horas de vuelco, temperaturas de invierno y verano, altitud, líneas y redundancia, equipos de reserva, material y forma constructiva (de los tanques: lo que se compra hecho no lleva), alturas máximas o restricciones de terreno, margen sobre rangos, calidad de salida buscada respecto del límite legal. NO propongas parámetros propios de una sola unidad (se definen después, unidad por unidad). No inventes datos del cliente: si falta un dato, proponelo como "Suposición:" o ponelo en "preguntas".\n${PROC_REGLA_DATOS_PROYECTO} No propongas habitantes ni dotación como criterio si el caudal ya está definido.\n\nDATOS DEL PROYECTO:\n${procesosResumenCampos(p)}${definidosTxt}\n\n${procesosRequerimientosDisenoTxt(p, 'tren') || ''}\nTREN DE TRATAMIENTO:\n${tren || '(todavía sin definir)'}\n\n${procesosChatGeneralResumenTxt(p) || ''}${lecciones ? '\nLecciones aprendidas de la empresa:\n' + lecciones : ''}${previos.length ? '\n\nEl diseñador ya cargó o corrigió estos criterios: NO los cambies ni los repitas:\n' + previos.map(i => '- ' + procesosCriterioTxt(i)).join('\n') : ''}${procesosParametrosPlanillaTxt(p)}\n\nCada criterio es un PARÁMETRO: su nombre técnico, su símbolo, su valor y su unidad por separado. No inventes títulos descriptivos.`;
     const resp = await procesosIAFetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }, body: JSON.stringify({ model: procesosModelo(), max_tokens: 4000, tools: [PROCESOS_TOOL_CRITERIOS], tool_choice: { type: 'tool', name: PROCESOS_TOOL_CRITERIOS.name }, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }] }) });
     if (!resp.ok) { const e = await resp.json().catch(() => ({})); throw new Error((e.error && e.error.message) || 'Error de la IA'); }
     const data = await resp.json(), tu = (data.content || []).find(c => c.type === 'tool_use');
@@ -14369,7 +14445,7 @@ async function procesosCriteriosProponer() {
     const nuevos = ((tu && tu.input && tu.input.criterios) || []).filter(c => c && c.nombre).map(c => Object.assign({ id: procesosNuevoId() }, procesosCriterioCanonico(procesosCriterioLimpio(c), paramsPlanilla)));
     if (!nuevos.length) throw new Error('La IA no devolvió criterios. Probá de nuevo.');
     const ya = new Set(previos.map(i => procesosNormTxt(i.nombre)));
-    await procesosCriteriosGuardar({ items: previos.concat(nuevos.filter(n => !ya.has(procesosNormTxt(n.nombre)))), preguntas: ((tu.input || {}).preguntas || []).slice(0, 5).map(String), confirmados: false }, p);
+    await procesosCriteriosGuardar({ items: previos.concat(procesosCriteriosConBases(nuevos.filter(n => !ya.has(procesosNormTxt(n.nombre))), definidos).items), preguntas: ((tu.input || {}).preguntas || []).slice(0, 5).map(String), confirmados: false }, p);
   } catch (e) { st.criteriosError = e.message; }
   st.criteriosOcupado = false; if (procesosCurrentProyecto === p) { renderProcesosStepContent(); if (!st.criteriosError) procesosPopAbrir('criterios'); }
 }
@@ -14386,6 +14462,10 @@ function procesosCriteriosCardHtml(p) {
 let _procesosPop = null;   // { tipo: 'unidad' | 'criterios', nombre, proyecto, borrador, error, ocupado, nMsgs }
 function procesosPopAbrir(tipo, nombre) {
   const p = procesosCurrentProyecto; if (!p) return;
+  if (tipo === 'criterios') {   // lo que quedó guardado de antes se pone al día con Bases de diseño
+    const r = procesosCriteriosConBases(procesosCriterios(p).items, procesosCriteriosDeBases(p));
+    if (r.cambio) procesosCriteriosGuardar({ items: r.items }, p);
+  }
   if (!_procesosPop || _procesosPop.tipo !== tipo || _procesosPop.nombre !== (nombre || '') || _procesosPop.proyecto !== p.id) _procesosPop = { tipo, nombre: nombre || '', proyecto: p.id, borrador: '', error: '', ocupado: false, nMsgs: -1, nuevo: true };
   procesosPopDibujar();
 }
@@ -14546,9 +14626,9 @@ function procesosCriterioCeldasHtml(item) {
   return `<details style="margin:3px 0 0;font-size:11.5px"><summary style="cursor:pointer;color:var(--blue)">ƒ Dónde se usa en la planilla (${l.length})</summary>${l.map(x => `<div style="padding:2px 0;overflow-wrap:anywhere" title="${esc(x.hoja + '!' + x.ref + (x.formula ? '  ' + x.formula : ''))}"><b>${esc(x.hoja)}</b> · ${esc(x.ref)} — ${esc(x.label)}: ${x.formula ? `<code>${esc(x.formula)}</code>${/!/.test(x.formula) ? ' <span class="hint" style="margin:0">(toma valores de otra hoja)</span>' : ''}` : (x.valor !== '' && x.valor != null ? `valor cargado <code>${esc(x.valor)}</code>` : 'sin valor')}</div>`).join('')}</details>`;
 }
 function procesosPopCriterios(p, s) {
-  const c = procesosCriterios(p), st = procesosStep2State;
+  const c = procesosCriterios(p), st = procesosStep2State, definidos = procesosCriteriosDeBases(p);
   const inp = (i, k, ph, w, extra) => `<input class="${k === 'nombre' ? '' : 'ps2-pop-corto ps2-pop-' + k}" value="${esc(i[k] || '')}" title="${esc(i[k] || '')}" placeholder="${ph}" style="width:${w};padding:5px 6px;font-size:13px;${extra || ''}" onchange="procesosCriteriosCampo('${i.id}','${k}',this.value)" />`;
-  const fila = i => `<tr><td style="${procesosPopTd}">${inp(i, 'nombre', 'Parámetro', '100%', 'font-weight:600')}${i.motivo ? `<div class="hint" style="margin:2px 0 0;font-size:11.5px" title="${esc(i.motivo)}">${esc(i.motivo)}</div>` : ''}${procesosCriterioCeldasHtml(i)}</td><td style="${procesosPopTd}">${inp(i, 'simbolo', '—', '66px')}</td><td style="${procesosPopTd}">${inp(i, 'valor', 'Valor', '150px', 'text-align:right;font-weight:700')}</td><td style="${procesosPopTd}">${inp(i, 'unidad', '', '70px')}</td><td style="${procesosPopTd}"><button class="btn btn-secondary btn-sm" style="width:auto;padding:1px 7px" title="Quitar" onclick="procesosCriteriosQuitar('${i.id}')">✕</button></td></tr>`;
+  const fila = i => `<tr><td style="${procesosPopTd}">${inp(i, 'nombre', 'Parámetro', '100%', 'font-weight:600')}${i.motivo ? `<div class="hint" style="margin:2px 0 0;font-size:11.5px" title="${esc(i.motivo)}">${esc(i.motivo)}</div>` : ''}${procesosCriterioDistinto(i, definidos) ? `<div class="hint" style="margin:2px 0 0;font-size:11.5px;color:#b8860b">⚠ En Bases de diseño figura ${esc(procesosP1Num(procesosCriterioDistinto(i, definidos).valor))}: la planilla calcula con ese.</div>` : ''}${procesosCriterioCeldasHtml(i)}</td><td style="${procesosPopTd}">${inp(i, 'simbolo', '—', '66px')}</td><td style="${procesosPopTd}">${inp(i, 'valor', 'Valor', '150px', 'text-align:right;font-weight:700')}</td><td style="${procesosPopTd}">${inp(i, 'unidad', '', '70px')}</td><td style="${procesosPopTd}"><button class="btn btn-secondary btn-sm" style="width:auto;padding:1px 7px" title="Quitar" onclick="procesosCriteriosQuitar('${i.id}')">✕</button></td></tr>`;
   const izquierda = `${c.items.length ? `<table style="width:100%;border-collapse:collapse"><tr><th style="${procesosPopTh}">Parámetro</th><th style="${procesosPopTh}">Símbolo</th><th style="${procesosPopTh}">Valor</th><th style="${procesosPopTh}">Unidad</th><th style="${procesosPopTh}"></th></tr>${c.items.map(fila).join('')}</table>` : '<p class="hint">Todavía no hay parámetros. Pedile a la IA que los proponga o agregalos.</p>'}
     ${(c.preguntas || []).length ? `<div style="margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(234,170,0,.12);font-size:12.5px"><b>La IA te pregunta:</b>${c.preguntas.map(q => `<div>• ${esc(q)}</div>`).join('')}<div class="hint" style="margin:4px 0 0">Respondé en el chat.</div></div>` : ''}
     ${st.criteriosError ? `<p class="hint" style="color:var(--red)">✕ ${esc(st.criteriosError)}</p>` : ''}
