@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.0";
+  const APP_VERSION = "v.1";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -342,6 +342,7 @@
     .p1-nsup { color: #e8833a; font-weight: 600; }
     .p1-adj, .p1-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
     .p1-chip { font-size: 12px; border: 1px solid var(--border); border-radius: 20px; padding: 3px 10px; color: var(--text2); overflow-wrap: anywhere; }
+    .p1-chip.ok { color: var(--text); }
     .p1-chip.nuevo { border-color: var(--blue); color: var(--text); background: var(--blue-bg); }
     .p1-chip button { background: none; border: 0; cursor: pointer; color: inherit; padding: 0 0 0 4px; font: inherit; }
     .p1-proy { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
@@ -10888,21 +10889,20 @@ async function procesosAbrirFuente(nombre, pagina) {
 // ── Paso 1: analizar cliente ───────────────────────────
 function procesosStep1HandleFiles(fileList) {
   Array.from(fileList).forEach(f => {
-    if (!procesosStep1Files.find(x=>x.file.name===f.name && x.file.size===f.size)) procesosStep1Files.push({file:f});
+    const ya = procesosStep1Files.find(x=>x.file.name===f.name && x.file.size===f.size);
+    if (ya) ya.analizado = false; else procesosStep1Files.push({file:f});
   });
-  renderProcesosStep1FileList();
+  renderProcesosStepContent();
 }
-function renderProcesosStep1FileList() {
-  const el = document.getElementById('procesos-step1-filelist');
-  if (!el) return;
-  el.innerHTML = procesosStep1Files.map((it,i) => `
-    <div class="file-item">
-      <div class="file-icon">📎</div>
-      <div class="file-info"><div class="file-name">${esc(it.file.name)}</div><div class="file-size">${formatSize(it.file.size)}</div></div>
-      <button class="np-item-remove" onclick="procesosStep1RemoveFile(${i})">&#x2715;</button>
-    </div>`).join('');
+// Chips de adjuntos: lo ya analizado (✓), lo que falta analizar (nuevo) y la carpeta elegida
+function procesosStep1ChipsHtml(analizados, marcaCarpeta) {
+  const chip = (t, clase, quitar) => `<span class="p1-chip ${clase}">${t}${quitar ? ` <button type="button" onclick="${quitar}" aria-label="Quitar">✕</button>` : ''}</span>`;
+  const pend = procesosStep1Files.map((it, i) => it.analizado ? '' : chip(esc(it.file.name) + ' <b>nuevo</b>', 'nuevo', `procesosStep1RemoveFile(${i})`)).join('');
+  const carpeta = procesosStep1SpFolder ? chip('📁 ' + esc(procesosStep1SpFolder.label) + marcaCarpeta, marcaCarpeta ? 'nuevo' : '', 'procesosStep1QuitarCarpeta();renderProcesosStepContent()') : '';
+  const hechos = analizados.map(a => chip('✓ ' + esc(a.nombre), 'ok')).join('');
+  return hechos + pend + carpeta ? `<div class="p1-chips">${hechos}${pend}${carpeta}</div>` : '';
 }
-function procesosStep1RemoveFile(i) { procesosStep1Files.splice(i,1); renderProcesosStep1FileList(); }
+function procesosStep1RemoveFile(i) { procesosStep1Files.splice(i,1); renderProcesosStepContent(); }
 
 // ── Paso 1: solo se muestran los datos que tienen algo ──
 // Los vacíos quedan guardados; se pueden abrir con un enlace chico para completarlos a mano.
@@ -10997,18 +10997,23 @@ async function procesosP1Cargar(p) {
   const terminar = (estado, error) => { mio.estado = estado; mio.error = error || ''; if (procesosCurrentProyecto === p && procesosP1State === mio) renderProcesosStepContent(); };
   try {
     const docs = await procesosGetDocumentosPorCategoria(['planilla_calculo']);
-    const doc = docs.length ? await procesosPlanillaDeProyecto(p, docs) : null;
-    if (!doc) return terminar('viejo');
-    const token = await getMsToken();
-    const resp = await fetch(`https://graph.microsoft.com/v1.0/sites/${doc.site_id}/drive/items/${doc.item_id}/content`, { headers: { Authorization: 'Bearer ' + token } });
-    if (!resp.ok) throw new Error('No se pudo descargar la planilla desde SharePoint.');
-    const workbook = XLSX.read(await resp.arrayBuffer(), { type: 'array', cellFormula: true });
+    let doc = docs.length ? await procesosPlanillaDeProyecto(p, docs) : null;
+    let workbook = doc ? await procesosP1AbrirLibro(doc) : null;
+    // La marcada para proyectos nuevos no es la PIA (o no hay ninguna marcada): se busca la PIA más nueva
+    if (!procesosP1EsPIA(workbook)) {
+      for (const d of await procesosP1OtrasPIA(doc)) {
+        try { const wb = await procesosP1AbrirLibro(d); if (procesosP1EsPIA(wb)) { doc = d; workbook = wb; break; } }
+        catch (e) { console.warn(`No se pudo abrir "${d.nombre}":`, e.message); }
+      }
+    }
     if (procesosCurrentProyecto !== p) { mio.estado = null; return; }
-    const b = workbook.Sheets['Bases de diseño'];
-    if (!(b && b.AX1 && b.AX1.v === 'MAIA-PIA5' && workbook.Sheets.Normativa)) return terminar('viejo');
+    if (!procesosP1EsPIA(workbook)) { mio.sinPIA = true; return terminar('viejo'); }
     const st = procesosStep2State;
     if (!st.workbook || st.soloP1) Object.assign(st, { workbook, soloP1: true, libreNombres: [], hojasPlanilla: {}, modelosPlanilla: {}, hojaModels: {}, hfShared: null, hfInstances: {}, sheetIndex: {}, piaHf: null, planillaDocs: docs });
-    await procesosPlanillaAnotar(p, doc);
+    // el proyecto recuerda con qué planilla se abrió (si tenía anotada otra pero sin nada cargado, se reemplaza)
+    const anotada = (p.diseno_data || {}).planilla;
+    if (anotada && anotada.item_id && anotada.item_id !== doc.item_id && !procesosPlanillaConTrabajo(p.diseno_data)) await procesosSaveProyecto({ diseno_data: Object.assign({}, p.diseno_data, { planilla: procesosPlanillaRef(doc) }) }, p);
+    else await procesosPlanillaAnotar(p, doc);
     const t2 = procesosPIATren2(workbook);
     if (!procesosP1Activo(p)) await procesosSaveProyecto({ info_cliente: Object.assign({}, p.info_cliente || {}, { pia: { celdas: {}, meta: {}, t2 } }) }, p);
     else if (t2 && !p.info_cliente.pia.t2) await procesosSaveProyecto({ info_cliente: Object.assign({}, p.info_cliente, { pia: procesosP1LimitesACliente(p.info_cliente.pia) }) }, p);
@@ -11021,6 +11026,25 @@ function procesosP1LimitesACliente(pia) {
     return m && !/^(provincia o pais|tipo de vuelco|legislacion que se aplica|agregar a garantizar|valor de diseno)/.test(m[1]) ? ['4|' + m[1] + '@D', v] : [k, v];
   }));
   return Object.assign({}, pia, { celdas: mover(pia.celdas), meta: mover(pia.meta), t2: true });
+}
+const procesosP1EsPIA = wb => { const b = wb && wb.Sheets['Bases de diseño']; return !!(b && b.AX1 && b.AX1.v === 'MAIA-PIA5' && wb.Sheets.Normativa); };
+async function procesosP1AbrirLibro(doc) {
+  const token = await getMsToken();
+  const resp = await fetch(`https://graph.microsoft.com/v1.0/sites/${doc.site_id}/drive/items/${doc.item_id}/content`, { headers: { Authorization: 'Bearer ' + token } });
+  if (!resp.ok) throw new Error('No se pudo descargar la planilla desde SharePoint.');
+  return XLSX.read(await resp.arrayBuffer(), { type: 'array', cellFormula: true });
+}
+// Otros documentos que pueden ser la planilla PIA (también si quedó con otra categoría), de la versión más nueva a la más vieja
+async function procesosP1OtrasPIA(descartada) {
+  const session = JSON.parse(localStorage.getItem('daia_session') || 'null');
+  const res = await supaFetch(`/rest/v1/procesos_documentos?select=*&empresa=eq.${currentEmpresa}`, { headers: { Authorization: 'Bearer ' + session.token } });
+  const rows = await res.json();
+  if (!res.ok || !Array.isArray(rows)) return [];
+  const ver = d => Number((/\bv\s?(\d+)/i.exec(d.nombre || '') || [0, 0])[1]);
+  return rows.filter(d => d.item_id && d.site_id && !(descartada && d.item_id === descartada.item_id)
+      && (d.categoria === 'planilla_calculo' || /m[aá]ster.*planilla.*\.xls[mx]$/i.test(d.nombre || '')))
+    .sort((a, b) => ver(b) - ver(a) || String(b.created_at || '').localeCompare(String(a.created_at || '')))
+    .slice(0, 4);
 }
 function procesosP1Reintentar() { procesosP1State.estado = null; renderProcesosStepContent(); }
 // El libro que abrió el Paso 1 no sirve para el Paso 2 (ahí además se registran unidades y se sugiere el tren): al salir del Paso 1 se suelta
@@ -11139,8 +11163,7 @@ function procesosP1GeneralInput(clave, v) {
   const p = procesosCurrentProyecto, general = Object.assign({}, (p.info_cliente.pia || {}).general, { [clave]: v.trim() });
   procesosP1Cambiar(p, [], { general });
 }
-function procesosP1QuitarArchivo(i) { procesosStep1Files.splice(i, 1); renderProcesosStepContent(); }
-function procesosP1Agregar(files) { procesosStep1HandleFiles(files); renderProcesosStepContent(); }
+function procesosP1Agregar(files) { procesosStep1HandleFiles(files); }
 function procesosP1VerNota() { procesosP1Nota = !procesosP1Nota; renderProcesosStepContent(); }
 function procesosP1Borrar() {
   const p = procesosCurrentProyecto;
@@ -11355,7 +11378,6 @@ function procesosP1Html(p) {
   const analizados = info.archivos_analizados || [];
   const pendientes = procesosStep1Files;
   const hayNuevo = pendientes.length || procesosStep1SpFolder || (procesosStep1TextoLibre || '').trim();
-  const chip = (t, clase, quitar) => `<span class="p1-chip ${clase}">${t}${quitar ? ` <button onclick="${quitar}" aria-label="Quitar">✕</button>` : ''}</span>`;
   const lista = (t, items) => items && items.length ? `<div class="card" style="margin-bottom:10px"><div class="card-label">${t}</div><ul class="p1-lista">${items.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '';
 
   return `
@@ -11364,17 +11386,13 @@ function procesosP1Html(p) {
     <input value="${esc(p.cliente || '')}" oninput="procesosSaveProyectoDebounced({cliente:this.value})" style="margin-bottom:10px" />
 
     <div class="p1-adj">
-      <button class="btn btn-secondary btn-sm" onclick="document.getElementById('procesos-file-input').click()">📎 Adjuntar</button>
+      <button class="btn btn-secondary btn-sm" onclick="document.getElementById('procesos-file-input').click()">📎 ${analizados.length ? 'Agregar más archivos' : 'Adjuntar'}</button>
       <input type="file" id="procesos-file-input" multiple accept=".pdf,.jpg,.jpeg,.png" style="display:none" onchange="procesosP1Agregar(this.files)" />
       <button class="btn btn-secondary btn-sm" onclick="procesosStep1SelectFolder()">Carpeta de SharePoint</button>
       <button class="btn btn-secondary btn-sm" onclick="procesosP1VerNota()">✎ Nota</button>
-      <button class="btn btn-primary btn-sm" ${hayNuevo ? '' : 'disabled'} onclick="procesosP1Analizar()">✦ ${analizados.length ? 'Analizar lo nuevo' : 'Analizar con IA'}</button>
+      <button class="btn btn-primary btn-sm" ${hayNuevo ? '' : 'disabled'} onclick="procesosP1Analizar()">✦ ${analizados.length ? 'Sumar lo nuevo a lo analizado' : 'Analizar con IA'}</button>
     </div>
-    ${analizados.length || pendientes.length || procesosStep1SpFolder ? `<div class="p1-chips">
-      ${analizados.map(a => chip('✓ ' + esc(a.nombre), 'ok')).join('')}
-      ${pendientes.map((it, i) => chip(esc(it.file.name) + ' <b>nuevo</b>', 'nuevo', `procesosP1QuitarArchivo(${i})`)).join('')}
-      ${procesosStep1SpFolder ? chip('📁 ' + esc(procesosStep1SpFolder.label) + ' <b>nueva</b>', 'nuevo', 'procesosStep1QuitarCarpeta();renderProcesosStepContent()') : ''}
-    </div>` : ''}
+    ${procesosStep1ChipsHtml(analizados, ' <b>nueva</b>')}
     ${procesosP1Nota || (procesosStep1TextoLibre || '').trim() ? `<textarea rows="3" style="margin-bottom:8px" placeholder="Ej: planta láctea, 50 m3/día, DBO 2000 mg/L, vuelca a colectora..." oninput="procesosStep1TextoLibre=this.value" onchange="renderProcesosStepContent()">${esc(procesosStep1TextoLibre)}</textarea>` : ''}
     <p class="hint" style="margin:0 0 8px">Podés sumar archivos cuando quieras: lo nuevo se agrega a lo que ya está y lo que editaste a mano no se pisa. En naranja, lo que la IA supuso.</p>
     <div id="procesos-step1-status"></div>
@@ -11480,22 +11498,18 @@ function procesosStep1Html(p) {
   const paramFields = iaFields.filter(f => f.tipo === 'parametro');
   return `
     <div class="card-label">Paso 1 — Analizar cliente</div>
+    ${procesosP1State.id === p.id && procesosP1State.sinPIA ? `<p class="hint" style="color:var(--red);margin-bottom:10px">⚠ Esta es la pantalla anterior: no encontré la planilla PIA. En Cfg Procesos IA subila con la categoría "Planilla de cálculo" y marcala para los proyectos nuevos. <button class="btn btn-secondary btn-sm" onclick="procesosP1State.sinPIA=false;procesosP1Reintentar()">Reintentar</button></p>` : ''}
     <label>Cliente</label>
     <input value="${esc(p.cliente||'')}" oninput="procesosSaveProyectoDebounced({cliente:this.value})" style="margin-bottom:12px" />
 
-    <div class="drop-zone" id="procesos-dropzone" onclick="document.getElementById('procesos-file-input').click()">
-      <div class="drop-icon">📎</div>
-      <p>Tocá para subir archivos del cliente</p>
-      <span>PDF, JPG, JPEG, PNG</span>
+    <div class="p1-adj">
+      <button class="btn btn-secondary btn-sm" onclick="document.getElementById('procesos-file-input').click()">📎 ${tieneAnalisis ? 'Agregar más archivos' : 'Adjuntar'}</button>
+      <input type="file" id="procesos-file-input" multiple accept=".pdf,.jpg,.jpeg,.png" style="display:none" onchange="procesosStep1HandleFiles(this.files)" />
+      <button class="btn btn-secondary btn-sm" onclick="procesosStep1SelectFolder()">Carpeta de SharePoint</button>
+      ${tieneAnalisis && procesosStep1Files.some(i => !i.analizado) ? `<button class="btn btn-primary btn-sm" onclick="procesosStep1Analizar('sumar')">➕ Sumar lo nuevo a lo analizado</button>` : ''}
     </div>
-    <input type="file" id="procesos-file-input" multiple accept=".pdf,.jpg,.jpeg,.png" style="display:none" onchange="procesosStep1HandleFiles(this.files)" />
-    <div id="procesos-step1-filelist"></div>
-
-    <div class="sp-selected" style="margin:10px 0">
-      <span style="font-size:13px">${procesosStep1SpFolder ? esc(procesosStep1SpFolder.label) : 'O elegí una carpeta de SharePoint con los archivos del cliente'}</span>
-      <button class="sp-browse-btn" onclick="procesosStep1SelectFolder()">Seleccionar carpeta</button>
-      ${procesosStep1SpFolder ? `<button class="sp-browse-btn" onclick="procesosStep1QuitarCarpeta()">Quitar carpeta</button>` : ''}
-    </div>
+    ${procesosStep1ChipsHtml(info.archivos_analizados || [], '')}
+    <p class="hint" style="margin:0 0 10px">${tieneAnalisis ? 'Podés seguir agregando archivos cuando quieras: se suman a lo ya analizado, sin pisar lo que editaste a mano.' : 'PDF o imágenes. Después vas a poder seguir agregando archivos y sumarlos a lo analizado.'}</p>
 
     <label>O escribí una descripción rápida (para proyectos chicos, sin subir nada)</label>
     <textarea rows="3" placeholder="Ej: Cliente ABC, planta láctea, caudal 50 m3/día, DBO 2000 mg/L, vuelca a colector cloacal..." style="margin-bottom:10px" oninput="procesosStep1TextoLibre=this.value">${esc(procesosStep1TextoLibre)}</textarea>
@@ -11510,7 +11524,6 @@ function procesosStep1Html(p) {
       <button class="btn btn-secondary" style="min-width:200px" onclick="procesosStep1Analizar('cero')" title="Descarta todo lo analizado y empieza de nuevo con lo que esté cargado ahora">↻ Volver a analizar de cero</button>
     </div>
     <p class="hint" style="margin-top:6px">"Sumar" es lo más seguro: subís archivos nuevos y se agregan a lo que ya tenés, sin perder nada. "De cero" reemplaza todo (pide confirmación).</p>
-    ${(info.archivos_analizados || []).length ? `<p class="hint" style="margin-top:4px">Ya analizados: ${(info.archivos_analizados || []).map(a => esc(a.nombre)).join(', ')}</p>` : ''}
     ` : `<button class="btn btn-primary" onclick="procesosStep1Analizar('cero')">✦ Analizar con IA</button>`}
     <div id="procesos-step1-status"></div>
     ${procesosStep1PendingRetry ? procesosStep1ChooserHtml() : ''}
@@ -11926,9 +11939,10 @@ function procesosStep1Fusionar(prev, ext) {
   return { info: out, res };
 }
 
-async function procesosStep1Contenidos(statusId) {
+async function procesosStep1Contenidos(statusId, soloNuevos) {
     const contentItems = [];
     for (const item of procesosStep1Files) {
+      if (soloNuevos && item.analizado) continue;
       const b64 = await fileToBase64(item.file);
       const isPdf = item.file.type === 'application/pdf';
       if (isPdf && procesosContarPaginasPdfAprox(atob(b64)) > 100) { console.warn(`Se omitió "${item.file.name}" por superar las 100 páginas (límite de Claude por PDF).`); continue; }
@@ -11964,7 +11978,7 @@ async function procesosStep1Analizar(modo) {
     const iaFields = getProcesosIAFields().filter(f=>f.name.trim());
     if (!iaFields.length) throw new Error('Configurá al menos un campo en Cfg Procesos IA.');
 
-    const contentItems = await procesosStep1Contenidos(statusId);
+    const contentItems = await procesosStep1Contenidos(statusId, modo === 'sumar');
     if (!contentItems.length) throw new Error('Subí archivos, seleccioná una carpeta de SharePoint, o escribí una descripción rápida primero.');
     procesosStep1ContextoAnalisis = { modo, nombres: contentItems.map(c => c.nombre) };
 
@@ -12085,13 +12099,14 @@ async function procesosStep1EjecutarAnalisis(contentItems, prompt, normativaYaUs
       infoNueva = { campos: extraido.campos_generales || {}, corrientes: extraido.corrientes || [], sin_vuelco: extraido.sin_vuelco === true, carpeta_cliente: procesosStep1SpFolder || p.info_cliente?.carpeta_cliente || null, archivos_analizados: analizadosAhora };
       if (p.info_cliente && p.info_cliente.archivos_guardados) infoNueva.archivos_guardados = p.info_cliente.archivos_guardados;
     }
-    procesosCloacalCompletar(infoNueva, iaFields.filter(f => f.tipo === 'parametro').map(f => f.name));
+    procesosCloacalCompletar(infoNueva, getProcesosIAFields().filter(f => f.name.trim() && f.tipo === 'parametro').map(f => f.name));
     await procesosSaveProyecto({ info_cliente: infoNueva }, p);
     try { await procesosArchivosGuardarEnProyecto(p, procesosStep1Files.filter(i => i && i.file && analizadosAhora.some(n => n.nombre === i.file.name)).map(i => i.file)); } catch (eG) { console.warn('No se pudieron guardar los archivos con el proyecto:', eG.message); }   // para que los enlaces a las páginas sigan abriendo al volver a abrir el proyecto
     if (procesosCurrentProyecto === p) {
       if (ctx.modo === 'sumar') { procesosStep1Files = []; procesosStep1TextoLibre = ''; } // ya quedaron sumados: no se vuelven a mandar la próxima vez
-      showMsg(statusId,'success',aviso);
+      else procesosStep1Files.forEach(i => { i.analizado = true; });
       renderProcesosStepContent();
+      showMsg(statusId,'success',aviso);   // después de redibujar, para que se vea
       procesosDetectarSimilares();
       procesosStep1NormativaVerificar(p, normativaYaUsada);
     }
@@ -14091,7 +14106,7 @@ async function procesosStep2CargarPlanilla(forzarSugerencia) {
   renderProcesosStepContent();
   try {
     const docs = await procesosGetDocumentosPorCategoria(['planilla_calculo']);
-    if (!docs.length) throw new Error('No hay ninguna planilla de diseño vinculada en Cfg Procesos IA (documento con categoría "Planilla de cálculo").');
+    if (!docs.length && !((p.diseno_data || {}).planilla || {}).item_id) throw new Error('No hay ninguna planilla de diseño vinculada en Cfg Procesos IA (documento con categoría "Planilla de cálculo").');
     let doc = await procesosPlanillaDeProyecto(p, docs);
     // Proyecto sin planilla elegida todavía y con más de una disponible: se pregunta ANTES de pensar nada (cambiarla después reinicia el Paso 2)
     if (doc && docs.length > 1 && !((p.diseno_data || {}).planilla && p.diseno_data.planilla.item_id) && !procesosPlanillaConTrabajo(p.diseno_data || {})) {
