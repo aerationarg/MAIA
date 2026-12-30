@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.5";
+  const APP_VERSION = "v.6";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -311,6 +311,10 @@
     .sim-tecla { display: inline-block; font-size: 10.5px; font-weight: 600; padding: 0 5px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; color: var(--text2); }
     .ps2-grid { display: grid; grid-template-columns: 260px 44px 100px 55px minmax(0,1fr) minmax(0,250px) 112px; align-items: center; column-gap: 12px; }
     .ps2-row { display: contents; }
+    .ps2-row.ia > .ps2-val { box-shadow: inset 0 0 0 2px var(--blue); border-radius: 6px; }
+    .tren-edit { cursor: pointer; } .tren-edit:hover, .tren-edit:focus-visible { border-color: var(--blue) !important; background: var(--blue-bg) !important; }
+    .tren-mat-menu { position: fixed; z-index: 9100; width: 260px; max-width: calc(100vw - 16px); background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.25); padding: 10px 12px; font-size: 13px; }
+    .tren-mat-menu select { width: 100%; margin: 2px 0 8px; font-size: 13px; padding: 4px 8px; }
     .ps2-key { font-size: 15px; font-weight: 600; color: var(--text); padding: 8px 0; border-bottom: 1px solid var(--border); overflow-wrap: break-word; }
     .ps2-val { font-size: 14px; font-weight: 500; text-align: right; word-break: break-word; width: 100%; box-sizing: border-box; background: transparent; border: none; color: var(--text); font-family: inherit; outline: none; cursor: text; padding: 8px 6px; border-radius: 4px; border-bottom: 1px solid var(--border); }
     .ps2-val:focus { background: var(--blue-bg); }
@@ -13139,7 +13143,7 @@ function procesosStep2Html(p) {
     ` : ''}
     ${procesosStep2BarraHtml(p, ordenadas)}
     ${(ordenadas.length && st.balanceTrenVisible && (st.balance || procesosEsPlanillaPIA())) ? `<div class="card" style="margin:6px 0 12px"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><div class="card-label">${procesosEsPlanillaPIA() ? 'Balance (hoja de la planilla)' : 'Balance de parámetros del tren'}</div><div style="display:flex;gap:6px"><button class="btn btn-secondary btn-sm" onclick="procesosStep2BalanceRefrescar()">↻ Actualizar</button><button class="btn btn-secondary btn-sm" onclick="procesosStep2ToggleBalanceTren()">✕ Cerrar</button></div></div>${procesosEsPlanillaPIA() ? procesosPIABalanceHtml() : procesosStep2BalanceTrenHtml(st.balance)}</div>` : ''}
-    ${ordenadas.length ? `<div class="card" style="margin:6px 0 12px"><div class="card-label">Diagrama del tren</div>${procesosStep2TrenDiagramaHtml(gruposActuales, { confirmadas: confirmadasMap })}</div>` : ''}
+    ${ordenadas.length ? `<div class="card" style="margin:6px 0 12px"><div class="card-label">Diagrama del tren</div><p class="hint" style="margin:0 0 6px">Tocá una unidad para cambiar su material y forma.</p>${procesosStep2TrenDiagramaHtml(gruposActuales, { confirmadas: confirmadasMap, editable: true })}</div>` : ''}
     ${procesosPCModuloCardHtml(p)}
     ${ordenadas.map((nombre, i) => filaHoja(nombre, { reorder: true, numero: i+1, esPrimera: i===0, esUltima: i===ordenadas.length-1 })).join('')}
     ${procesosPIAAireCardHtml(p)}
@@ -13171,8 +13175,18 @@ function procesosStep2Html(p) {
   `;
 }
 
+// Guarda la propuesta de tren (con los cambios que se le vayan haciendo) para no perderla ni volver a pedirla
+function procesosStep2TrenRecordar() {
+  const st = procesosStep2State, p = procesosCurrentProyecto;
+  if (!p || !st.workbook || st.loading || !st.trenPropuesto || st.trenDesdeActual || st.trenChatPendiente) return;
+  const t = JSON.stringify({ grupos: st.trenPropuesto.grupos, chat: st.trenChat || [] });
+  if (t === JSON.stringify((p.diseno_data || {}).tren_propuesto || null)) return;
+  procesosSaveProyecto({ diseno_data: Object.assign({}, p.diseno_data, { tren_propuesto: JSON.parse(t) }) }, p).catch(e => console.warn('No se pudo guardar la propuesta de tren:', e.message));
+}
 function procesosStep2AfterRender() {
   const st = procesosStep2State;
+  procesosStep2TrenRecordar();
+  if (st.workbook && st.sugerirAlEntrar && !st.loading && Number((procesosCurrentProyecto || {})._viewingStep || (procesosCurrentProyecto || {}).paso_actual) === 2) { st.sugerirAlEntrar = false; procesosStep2CargarPlanilla(); return; }
   procesosStep2TrenConectar();
   requestAnimationFrame(procesosStep2TrenConectar);
   if (st.loading) showMsg('procesos-step2-status','loading', st.loadingMsg || 'Cargando...');
@@ -14316,7 +14330,15 @@ async function procesosStep2CargarPlanilla(forzarSugerencia) {
     // que el proyecto ya esté clasificado — si no, la sugerencia automática
     // al abrir Paso 2 no volvía a dispararse sola después de un intento
     // fallido, y quedaba solo el botón manual "Volver a sugerir con IA".
-    const faltaSugerencia = forzarSugerencia || workbook.SheetNames.some(n => !dd.hojas[n]) || !(dd.orden && dd.orden.length);
+    // La propuesta de tren sin aplicar queda guardada con el proyecto: al volver no se vuelve a pedir
+    const sinTren = !(dd.orden && dd.orden.length);
+    if (!forzarSugerencia && sinTren && !st.trenPropuesto && dd.tren_propuesto) {
+      st.trenPropuesto = { grupos: JSON.parse(JSON.stringify(dd.tren_propuesto.grupos)) }; st.trenChat = (dd.tren_propuesto.chat || []).slice(); st.trenHistorial = []; st.trenDesdeActual = false; st.trenEdicionManual = false;
+    }
+    // La IA arma el tren solo si el proyecto todavía no tiene uno, y recién cuando se está mirando el Paso 2
+    let faltaSugerencia = !!forzarSugerencia || (sinTren && !st.trenPropuesto && !dd.tren_manual);
+    st.sugerirAlEntrar = faltaSugerencia && !forzarSugerencia && Number(p._viewingStep || p.paso_actual) !== 2;
+    if (st.sugerirAlEntrar) faltaSugerencia = false;
     if (faltaSugerencia) {
       st.loadingMsg = 'Analizando con IA qué unidades/etapas aplican...'; renderProcesosStepContent();
       procesosBloquear('La IA está armando el tren de tratamiento…');
@@ -14389,9 +14411,13 @@ async function procesosStep2CargarPlanilla(forzarSugerencia) {
       } else {
         st.sugerenciaError = 'No hay API key disponible — recargá la página.';
       }
-      workbook.SheetNames.forEach(n => { if (!dd.hojas[n] && !procesosPIAEsCopia(n, workbook) && !procesosHojaVieja(n, workbook)) dd.hojas[n] = { seleccionada: false, motivo: '', valores: {}, chat: [], confirmada: false, hojaBase: n }; });
-      await procesosSaveProyecto({ diseno_data: dd }, p);
       procesosDesbloquear();
+    }
+    const nuevas = workbook.SheetNames.filter(n => !dd.hojas[n] && !procesosPIAEsCopia(n, workbook) && !procesosHojaVieja(n, workbook));
+    nuevas.forEach(n => { dd.hojas[n] = { seleccionada: false, motivo: '', valores: {}, chat: [], confirmada: false, hojaBase: n }; });
+    if (nuevas.length || faltaSugerencia) {
+      if (faltaSugerencia) { delete dd.tren_manual; if (st.trenPropuesto) dd.tren_propuesto = JSON.parse(JSON.stringify({ grupos: st.trenPropuesto.grupos, chat: st.trenChat || [] })); }
+      await procesosSaveProyecto({ diseno_data: dd }, p);
     }
 
     st.loading = false; st.loadingMsg = '';
@@ -14613,6 +14639,8 @@ const procesosPopTd = 'padding:6px;border-top:1px solid var(--border);vertical-a
 
 function procesosPopDibujar() {
   const s = _procesosPop; if (!s) return;
+  const act = document.activeElement;
+  if (act && act.matches && act.matches('#ps2-pop .ps2-pop-izq input') && act.type !== 'checkbox' && act.value !== act.defaultValue) { if (!act.dataset.espera) { act.dataset.espera = '1'; act.addEventListener('blur', () => setTimeout(procesosPopDibujar, 0), { once: true }); } return; }
   const p = procesosCurrentProyecto;
   if (!p || p.id !== s.proyecto || Number(p._viewingStep || p.paso_actual) !== (String(s.tipo).indexOf('p3') === 0 ? 3 : 2)) { procesosPopCerrar(); return; }
   let cont;
@@ -14626,7 +14654,7 @@ function procesosPopDibujar() {
   if (!el) { el = document.createElement('div'); el.id = 'ps2-pop'; el.className = 'ps2-pop-fondo'; document.body.appendChild(el); }
   const msgs = (cont.mensajes || []).map(m => `<div class="ps2-pop-msg ${m.role === 'user' ? 'yo' : 'ia'}">${esc(m.texto)}</div>`).join('') || `<p class="hint" style="margin:0">${esc(cont.chatVacio || '')}</p>`;
   const ocupado = s.ocupado || cont.ocupado;
-  s.bloqueado = !!(cont.trabajando || cont.bloqueado);   // mientras trabaja la IA no se puede saltar a otro paso
+  s.bloqueado = !!(cont.bloqueado || (cont.trabajando && !cont.puedeMoverse));   // mientras trabaja la IA no se puede saltar a otro paso
   const chat = cont.sinChat ? '' : `<div class="ps2-pop-chat"><div class="ps2-pop-msgs">${msgs}${ocupado ? '<div class="ps2-pop-msg ia">⏳ Pensando…</div>' : ''}</div>
         ${s.error ? `<div style="color:var(--red);font-size:12.5px;padding:4px 12px">${esc(s.error)}</div>` : ''}
         <div class="ps2-pop-escribir"><textarea id="ps2-pop-texto" rows="3" placeholder="${esc(cont.placeholder)}" oninput="_procesosPop.borrador=this.value" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();procesosPopEnviar()}">${esc(s.borrador)}</textarea><button class="btn btn-primary btn-sm" style="width:auto" ${ocupado || s.bloqueado ? 'disabled' : ''} onclick="procesosPopEnviar()">Enviar</button></div></div>`;
@@ -14650,7 +14678,7 @@ function procesosPopDibujar() {
 async function procesosPopEnviar(textoFijo) {
   const s = _procesosPop; if (!s || s.ocupado) return;
   const texto = String(textoFijo != null ? textoFijo : s.borrador).trim(); if (!texto) return;
-  if (s.tipo === 'unidad' && _procesosStep2ChatEnviando[s.nombre]) return;
+  if (s.tipo === 'unidad') { const oc = procesosIAOcupada(); if (oc) { s.error = `La IA está trabajando en "${oc}": esperá a que termine.`; procesosPopDibujar(); return; } }
   if (s.tipo === 'p3etapa' && _procesosStep3ChatEnviando[s.nombre]) return;
   s.error = ''; if (textoFijo == null) s.borrador = ''; s.ocupado = true; procesosPopDibujar();
   let ok = false, falla = '';
@@ -14679,48 +14707,16 @@ function procesosPopMensajes(chat, model) {
   });
 }
 function procesosPopUnidad(p, s) {
-  const nombre = s.nombre, h = ((p.diseno_data || {}).hojas || {})[nombre], pr = h && h.propuesta; if (!h) return null;
-  if (!pr || s.trabajando) return procesosGuiaUnidadEstado(p, s);
-  const hf = procesosStep2GetHF(nombre), model = procesosStep2State.hojaModels[nombre]; if (!model) return null;
-  const safe = procesosSq(nombre), porRef = new Map(model.cells.map(c => [c.ref, c]));
-  let prueba = null; try { prueba = procesosPropuestaCalcular(nombre, pr.items.filter(i => i.incluir).map(procesosPropuestaAccion).filter(Boolean)); } catch (e) { console.warn('Vista previa de la propuesta:', e.message); }
-  const cambia = i => i.editado || i.formula || !procesosIgualV(i.actual, i.valor);
-  const items = pr.items.filter(cambia).concat(pr.items.filter(i => !cambia(i)));
-  const simbolo = ref => String((porRef.get(ref) || {}).simbolo || '').trim();
-  const fila = i => {
-    const mal = prueba && prueba.problemas.find(x => x.ref === i.ref), formula = i.formula && !i.editado;
-    return `<tr style="${i.incluir ? '' : 'opacity:.45'}">
-      <td style="${procesosPopTd};width:26px"><input type="checkbox" style="width:auto" ${i.incluir ? 'checked' : ''} title="Incluir en lo que se aplica" onchange="procesosPropuestaMarca('${safe}','${i.ref}','incluir',this.checked)" /></td>
-      <td style="${procesosPopTd}"><div style="font-weight:600">${esc(i.label)}</div>
-        <div class="hint" style="margin:2px 0 0;font-size:11.5px">${esc(procesosTextoSinCeldas(i.editado ? 'Adoptado por vos.' : i.motivo, model))} ${i.editado ? '' : procesosFuenteChips(i.motivo)}${i.rango ? ' · Rango: ' + esc(i.rango) : ''}</div>
-        ${cambia(i) ? `<div class="hint" style="margin:1px 0 0;font-size:11.5px">Antes: ${esc(procesosPopFmt(i.actual))}</div>` : ''}
-        ${formula ? `<div class="hint" style="margin:1px 0 0;font-size:11.5px">Con fórmula: ${esc(procesosTextoSinCeldas(i.formula, model))}</div>` : ''}
-        ${i.estabaFijado && !procesosIgualV(i.actual, i.valor) ? '<div style="font-size:11.5px;color:#b8860b;font-weight:600">⚠ Estaba fijado y esto lo cambia</div>' : ''}
-        ${mal ? `<div style="font-size:11.5px;color:var(--red);font-weight:600">Queda fuera de rango${i.fijar || i.editado ? ' (decisión tuya)' : ''}</div>` : ''}</td>
-      <td style="${procesosPopTd};white-space:nowrap">${esc(simbolo(i.ref) || '—')}</td>
-      <td style="${procesosPopTd}">${(cel => cel && procesosPIAOpciones(nombre, cel))(porRef.get(i.ref)) ? `<select class="ps2-pop-valor" style="max-width:190px;padding:5px 6px;${cambia(i) ? 'border:2px solid var(--blue)' : ''}" onchange="procesosPropuestaSet('${safe}','${i.ref}',this.value)">${procesosOpcionElegida(procesosPIAOpciones(nombre, porRef.get(i.ref)), i.valor) ? '' : '<option value="">(elegir)</option>'}${procesosPIAOpciones(nombre, porRef.get(i.ref)).map(o => `<option${procesosNormTxt(o) === procesosNormTxt(String(i.valor)) ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>` : `<input class="ps2-pop-valor" value="${esc(i.valor == null ? '' : String(i.valor))}" style="width:96px;text-align:right;font-weight:700;padding:5px 6px;${cambia(i) ? 'border:2px solid var(--blue)' : ''}" onchange="procesosPropuestaSet('${safe}','${i.ref}',this.value)" />`}</td>
-      <td style="${procesosPopTd}">${esc(i.unidad)}</td>
-      <td style="${procesosPopTd};white-space:nowrap"><label style="margin:0;display:inline-flex;gap:3px;align-items:center;cursor:pointer" title="Fijar: la IA no lo vuelve a cambiar"><input type="checkbox" style="width:auto" ${i.fijar ? 'checked' : ''} onchange="procesosPropuestaMarca('${safe}','${i.ref}','fijar',this.checked)" />🔒</label> <button class="btn btn-secondary btn-sm" style="width:auto;padding:1px 7px;font-size:11.5px" title="Preguntarle a la IA por qué" onclick="procesosPropuestaPorQue('${safe}','${i.ref}')">¿Por qué?</button></td></tr>`;
-  };
-  const tabla = filas => `<table style="width:100%;border-collapse:collapse"><tr><th style="${procesosPopTh}"></th><th style="${procesosPopTh}">Parámetro</th><th style="${procesosPopTh}">Símbolo</th><th style="${procesosPopTh}">Valor</th><th style="${procesosPopTh}">Unidad</th><th style="${procesosPopTh}"></th></tr>${filas}</table>`;
-  const mapeadas = new Set((((p.diseno_data || {}).mapeos || {})[nombre] || []).map(m => m.celda));
-  const otros = model.cells.filter(c => !c.isFormula && !mapeadas.has(c.ref) && !(h.filasOcultas || []).includes(c.ref) && !pr.items.some(i => i.ref === c.ref));
-  const resultados = !prueba ? [] : model.cells.filter(c => c.isFormula && !(h.filasOcultas || []).includes(c.ref) && (c.rango || c.rango_limite || !procesosIgualV(prueba.antes[c.ref], prueba.despues[c.ref])) && typeof prueba.despues[c.ref] === 'number');
-  const conRango = resultados.filter(c => c.rango || c.rango_limite), cambiaron = resultados.filter(c => !conRango.includes(c));
-  const resFila = c => { const mal = prueba.problemas.find(x => x.ref === c.ref), rango = [c.rango, c.rango_limite ? 'límite ' + c.rango_limite : ''].filter(Boolean).join(' · '); return `<tr><td style="${procesosPopTd};width:26px;${mal ? 'color:var(--red);font-weight:700' : ''}">${mal ? '✕' : rango ? '✓' : '•'}</td><td style="${procesosPopTd};${mal ? 'color:var(--red);font-weight:600' : ''}">${esc(c.label)}${rango ? `<div class="hint" style="margin:0;font-size:11.5px">${esc(rango)}</div>` : ''}</td><td style="${procesosPopTd}">${esc(c.simbolo || '—')}</td><td style="${procesosPopTd};text-align:right;font-weight:600">${esc(procesosPopFmt(prueba.despues[c.ref]))}</td><td style="${procesosPopTd}">${esc(c.unidad || '')}</td></tr>`; };
-  const errores = prueba ? prueba.problemas.filter(x => !resultados.some(c => c.ref === x.ref) && !pr.items.some(i => i.ref === x.ref)) : [];
-  const izquierda = `<div class="card-label" style="margin:0 0 4px">Parámetros que adopta (${items.length})</div>
-    ${items.length ? tabla(items.map(fila).join('')) : '<p class="hint">No propone ningún valor.</p>'}
-    ${(pr.estructura || []).length ? `<div style="margin-top:8px;font-size:12.5px"><label style="display:flex;gap:6px;align-items:center;margin:0"><input type="checkbox" style="width:auto" ${pr.incluirEstructura ? 'checked' : ''} onchange="procesosPropuestaEstructura('${safe}',this.checked)" /> <b>También propone cambiar filas de la hoja:</b></label>${pr.estructura.map(o => `<div style="padding-left:26px">• ${esc(String(o.op || '').replace('_', ' '))}: ${esc(o.etiqueta || o.clave || '')}${o.formula ? ' = ' + esc(o.formula) : o.valor != null ? ' = ' + esc(String(o.valor)) : ''}</div>`).join('')}<div class="hint" style="margin:2px 0 0 26px">La vista previa no incluye estas filas: se calculan al aplicar.</div></div>` : ''}
-    ${otros.length ? `<details style="margin-top:10px"${s.verOtros ? ' open' : ''} ontoggle="if(_procesosPop)_procesosPop.verOtros=this.open"><summary style="cursor:pointer;font-size:13px">Otros datos de entrada que no toca (${otros.length})</summary>${otros.map(c => `<div style="display:flex;gap:8px;align-items:center;padding:4px 0;border-top:1px solid var(--border);font-size:12.5px"><span style="flex:1;min-width:0">${esc(c.label)}${c.simbolo ? ` <span class="hint" style="margin:0">${esc(c.simbolo)}</span>` : ''}</span><span>${esc(procesosPopFmt(procesosStep2ValorTexto(hf.getCellValue({ sheet: 0, row: c.row, col: c.col }))))} ${esc(c.unidad || '')}</span><button class="btn btn-secondary btn-sm" style="width:auto;padding:2px 8px" onclick="procesosPropuestaSumar('${safe}','${c.ref}')">✎ Cambiar</button></div>`).join('')}</details>` : ''}
-    <div class="card-label" style="margin:14px 0 4px">Cómo quedarían los resultados</div>
-    ${conRango.length ? `<table style="width:100%;border-collapse:collapse">${conRango.map(resFila).join('')}</table>` : '<p class="hint" style="margin:0">Esta hoja no tiene resultados con rango de referencia.</p>'}
-    ${errores.map(x => `<div style="font-size:12.5px;color:var(--red)">✕ ${esc(x.label)}: ${esc(String(x.valorTxt))}</div>`).join('')}
-    ${cambiaron.length ? `<details style="margin-top:6px"${s.verRes ? ' open' : ''} ontoggle="if(_procesosPop)_procesosPop.verRes=this.open"><summary style="cursor:pointer;font-size:12.5px">Otros resultados que cambian (${cambiaron.length})</summary><table style="width:100%;border-collapse:collapse">${cambiaron.map(resFila).join('')}</table></details>` : ''}
-    ${(pr.fallidas || []).length ? `<div style="font-size:12.5px;color:var(--red);margin-top:6px">Quedó afuera: ${pr.fallidas.map(x => esc(procesosTextoSinCeldas(x, model))).join('; ')}</div>` : ''}`;
-  return { titulo: 'Propuesta para ' + nombre, subtitulo: 'Revisá y confirmá. Todavía no se cambió nada: corregí un valor acá (queda 🔒) o pedile cambios en el chat.', izquierda, mensajes: procesosPopMensajes(h.chat, model), ocupado: !!_procesosStep2ChatEnviando[nombre],
-    chatVacio: 'Preguntá por qué propone un valor, o pedí un cambio.', placeholder: 'Ej: ¿por qué ese volumen? / usá una altura de 4,5 m',
-    pie: `<button class="btn btn-green" style="width:auto" ${_procesosStep2ChatEnviando[nombre] ? 'disabled' : ''} onclick="procesosGuiaConfirmar('${safe}')">✔ Confirmar y seguir →</button><button class="btn btn-secondary" style="width:auto" onclick="procesosPropuestaDescartar('${safe}')">Descartar propuesta</button><span class="hint" style="margin:0;align-self:center">Confirmar aplica estos valores y guarda la unidad. Si cerrás, la propuesta queda guardada.</span>` };
+  const h = ((p.diseno_data || {}).hojas || {})[s.nombre]; if (!h) return null;
+  // una propuesta guardada (de antes, o de datos de catálogo del Paso 3) se carga como borrador, para verla en la hoja normal
+  if (h.propuesta && !s.trabajando && !s.cargoPropuesta && !procesosIAOcupada()) { s.cargoPropuesta = true; setTimeout(() => procesosGuiaCargarPropuesta(s), 0); }
+  return procesosGuiaUnidadEstado(p, s);
+}
+async function procesosGuiaCargarPropuesta(s) {
+  if (_procesosPop !== s) return;
+  s.trabajando = 'Cargando los valores propuestos…'; procesosPopDibujar();
+  try { procesosStep2GetHF(s.nombre); await procesosPropuestaAplicar(s.nombre); } catch (e) { s.error = '✕ ' + e.message; }
+  s.trabajando = ''; if (_procesosPop === s) procesosPopDibujar();
 }
 
 // ── Ventana de los criterios generales ──
@@ -14768,11 +14764,15 @@ function procesosPopCriterios(p, s) {
 // ═══ Procesos IA · Paso 2: paso a paso — criterios → cada unidad → cómo quedó, todo en la misma ventana ═══
 const procesosGuiaHoja = n => (((((procesosCurrentProyecto || {}).diseno_data || {}).hojas) || {})[n]) || {};
 const procesosGuiaPendiente = n => !procesosGuiaHoja(n).confirmada || procesosStep2HojaDesactualizada(n);
+let _procesosGuiaIA = '';   // unidad que la IA está preparando desde la ventana
+const procesosIAOcupada = () => _procesosGuiaIA || Object.keys(_procesosStep2ChatEnviando).find(k => _procesosStep2ChatEnviando[k]) || '';
 function procesosGuiaEstado(n) {
   const h = procesosGuiaHoja(n);
-  if (h.propuesta) return ['📝', 'Propuesta para revisar', '#b8860b'];
-  if (h.confirmada) return procesosStep2HojaDesactualizada(n) ? ['⚠', 'Cambió desde que la guardaste', 'var(--red)'] : ['✓', 'Guardada', 'var(--green)'];
-  if (h.autoCompletado) return ['●', 'Con valores, sin guardar', '#b8860b'];
+  if (!h.confirmada && (_procesosGuiaIA === n || _procesosStep2ChatEnviando[n])) return ['⏳', 'La IA está trabajando', '#b8860b'];
+  if (h.propuesta) return ['📝', 'Valores propuestos sin cargar', '#b8860b'];
+  if (h.confirmada) return procesosStep2HojaDesactualizada(n) ? ['⚠', 'Cambió desde que la confirmaste', 'var(--red)'] : ['✓', 'Confirmada', 'var(--green)'];
+  if (h.autoCompletado) return ['●', 'Con valores de la IA, sin confirmar', '#b8860b'];
+  if (procesosManuales(h).length) return ['✍', 'Con datos a mano, sin confirmar', '#b8860b'];
   return ['○', 'Sin definir', 'var(--text3)'];
 }
 const procesosGuiaEsperaHtml = texto => `<div class="ps2-espera" role="status" aria-live="polite"><div class="ps2-giro"></div><div style="font-size:16px;font-weight:700">${esc(texto)}</div><div class="hint" style="margin:0">Puede tardar un minuto.</div></div>`;
@@ -14788,17 +14788,14 @@ function procesosGuiaPasosHtml(p, s) {
   const u = procesosUnidadesTren(p); if (!u.length) return '';
   const dis = s.bloqueado ? 'disabled' : '';
   const paso = (k, texto, actual, titulo, color) => `<button type="button" class="ps2-paso${actual ? ' actual' : ''}" ${dis} title="${esc(titulo || '')}" onclick="procesosGuiaIr(${typeof k === 'number' ? k : "'" + k + "'"})"${color ? ` style="color:${color}"` : ''}>${esc(texto)}</button>`;
-  return `<div class="ps2-pop-pasos">${u.map((n, i) => { const e = procesosGuiaEstado(n); return paso(i, `${e[0]} ${i + 1}. ${n}`, s.tipo === 'unidad' && s.nombre === n, e[1], e[0] === '⚠' ? 'var(--red)' : ''); }).join('')}${paso('resumen', '▦ Cómo quedó', s.tipo === 'resumen')}</div>`;
+  return `<div class="ps2-pop-pasos">${u.map((n, i) => { const e = procesosGuiaEstado(n); return paso(i, `${e[0]} ${i + 1}. ${n}`, s.tipo === 'unidad' && s.nombre === n, e[1], e[0] === '⚠' ? 'var(--red)' : ''); }).join('')}${paso('resumen', '▦ Cómo quedó', s.tipo === 'resumen')}${paso('como', '⚙ Cómo definir', s.tipo === 'como')}</div>`;
 }
 function procesosGuiaIr(k) {
   const p = procesosCurrentProyecto; if (!p) return;
-  if (k === 'resumen') { procesosPopAbrir(k); return; }
+  if (k === 'resumen' || k === 'como') { procesosPopAbrir(k); return; }
   const u = procesosUnidadesTren(p), n = u[k]; if (!n) { procesosPopAbrir('resumen'); return; }
   try { procesosStep2GetHF(n); } catch (e) { /* la hoja libre todavía no existe */ }
   procesosPopAbrir('unidad', n);
-  const h = procesosGuiaHoja(n);
-  // si es la que toca (las anteriores ya están guardadas), se propone sola; si se saltea el orden, se pide con el botón
-  if (!h.propuesta && !h.confirmada && !h.autoCompletado && !h.modoCalculo && procesosModoConsulta(p) && !procesosSinIA(p) && !u.slice(0, k).some(x => !procesosGuiaHoja(x).confirmada)) procesosGuiaProponer(n);
 }
 function procesosGuiaSiguiente(nombre) {
   const u = procesosUnidadesTren(procesosCurrentProyecto), i = u.indexOf(nombre);
@@ -14816,18 +14813,18 @@ function procesosGuiaAbrir() {
   if (!u.length) { alert('Primero armá el tren: hace falta al menos una unidad.'); return; }
   if (procesosStep2State.guiaAuto) { procesosPopAbrir('auto'); return; }
   u.forEach(n => { try { procesosStep2GetHF(n); } catch (e) { /* hoja libre sin crear */ } });
-  if (!u.some(n => { const h = procesosGuiaHoja(n); return h.confirmada || h.autoCompletado || h.propuesta; })) { procesosPopAbrir('como'); return; }
   if (!u.some(procesosGuiaPendiente)) { procesosPopAbrir('resumen'); return; }
-  procesosGuiaSiguiente('');
+  procesosPopAbrir('como');   // cada vez que se abre, se elige cómo seguir
 }
 
 // Cómo definir los valores: de a una revisando, o todas de una
 function procesosGuiaComo(p) {
-  const n = procesosUnidadesTren(p).length;
+  const u = procesosUnidadesTren(p), n = u.length, listas = u.filter(x => !procesosGuiaPendiente(x)).length;
+  const faltan = u.filter(x => { const h = procesosGuiaHoja(x); return !h.modoCalculo && !h.confirmada && !h.autoCompletado; }).length;
   const op = (modo, titulo, texto) => `<button type="button" class="ps2-opcion" onclick="procesosGuiaElegir('${modo}')"><div style="font-weight:700;font-size:15px;margin-bottom:3px">${titulo}</div><div class="hint" style="margin:0">${texto}</div></button>`;
-  return { titulo: '¿Cómo definimos los valores?', subtitulo: `El tren tiene ${n} unidad${n === 1 ? '' : 'es'}.`, sinChat: true,
-    izquierda: `<div style="max-width:560px;margin:14px auto">${op('uno', '🙋 Una por una, conmigo', 'La IA propone los valores de cada unidad; vos los revisás, corregís y confirmás antes de pasar a la siguiente.')}${op('auto', '⚡ Que la IA haga todas de una', 'Completa todas seguidas sin preguntar. Al final ves cómo quedó y guardás.')}${op('manual', '✍️ Sin IA: completo yo', 'MAIA carga lo que sale del Paso 1 (balance y datos del sitio) y vos completás el resto. La IA solo revisa si se lo pedís.')}${procesosPlanCalculoHtml(p)}</div>`,
-    pie: '<button class="btn btn-secondary" style="width:auto" onclick="procesosPopCerrar()">Ahora no</button>' };
+  return { titulo: '¿Cómo definimos los valores?', subtitulo: listas ? `${listas} de ${n} unidades confirmadas.` : `El tren tiene ${n} unidad${n === 1 ? '' : 'es'}.`, sinChat: true,
+    izquierda: `<div style="max-width:560px;margin:14px auto">${op('uno', '🙋 Una por una', 'La IA completa la primera pendiente. La revisás y confirmás, y después vas a la unidad que quieras y elegís: con IA o a mano.')}${faltan ? op('auto', `⚡ Que la IA haga ${faltan === n ? 'todas de una' : faltan === 1 ? 'la que falta' : 'las ' + faltan + ' que faltan'}`, 'Las completa seguidas sin preguntar. Lo confirmado y lo que escribiste a mano no se toca.') : ''}${op('manual', '✍️ Sin IA: completo yo', 'MAIA carga lo que sale del Paso 1 (balance y datos del sitio) y vos completás el resto. La IA solo revisa si se lo pedís.')}${procesosPlanCalculoHtml(p)}</div>`,
+    pie: '<button class="btn btn-secondary" style="width:auto" onclick="procesosGuiaSiguiente(\'\')">Ir a las hojas sin pedirle nada</button><button class="btn btn-secondary" style="width:auto" onclick="procesosPopCerrar()">Ahora no</button>' };
 }
 async function procesosGuiaElegir(modo) {
   const p = procesosCurrentProyecto, st = procesosStep2State;
@@ -14837,13 +14834,19 @@ async function procesosGuiaElegir(modo) {
   st.vista = null; renderProcesosStepContent();
   if (modo === 'manual') { st.guiaModo = ''; procesosGuiaSinIATodas(); return; }
   procesosGuiaDespuesDeCriterios();
+  if (modo !== 'uno') return;
+  st.guiaModo = '';
+  const s = _procesosPop, n = s && s.tipo === 'unidad' ? s.nombre : '', h = n ? procesosGuiaHoja(n) : null;
+  if (h && !h.autoCompletado && !h.confirmada && !h.propuesta && !h.modoCalculo && !procesosManuales(h).length) procesosGuiaProponer(n);
 }
 
 // Que la IA proponga (o complete) una unidad, con la ventana avisando que está trabajando
 async function procesosGuiaProponer(nombre) {
   const p = procesosCurrentProyecto, st = procesosStep2State, s = _procesosPop;
-  if (!s || s.trabajando || _procesosStep2ChatEnviando[nombre]) return;
-  s.trabajando = `La IA está preparando los valores de ${nombre}…`; s.error = ''; procesosPopDibujar();
+  if (!s || s.trabajando) return;
+  const oc = procesosIAOcupada();
+  if (oc) { s.error = `La IA está trabajando en "${oc}": esperá a que termine para pedirle otra.`; procesosPopDibujar(); return; }
+  _procesosGuiaIA = nombre; s.error = ''; procesosPopDibujar();
   st.avisoCriterios = true; st.ultimoErrorChat = null;
   let falla = '';
   try {
@@ -14851,15 +14854,20 @@ async function procesosGuiaProponer(nombre) {
     try { await procesosPCAutoAplicar(nombre); } catch (e) { console.warn('Planta compacta:', e.message); }
     await procesosStep2RevisarYCompletar(nombre, true);
   } catch (e) { falla = e.message; }
-  s.trabajando = '';
+  finally { _procesosGuiaIA = ''; }
   if (st.ultimoErrorChat && st.ultimoErrorChat.nombre === nombre) falla = st.ultimoErrorChat.msg;
-  if (falla) s.error = '✕ No se pudieron preparar los valores: ' + falla;
-  if (_procesosPop === s && procesosCurrentProyecto === p) procesosPopDibujar();
+  if (procesosCurrentProyecto !== p) return;
+  renderProcesosStepContent();
+  if (!_procesosPop) return;
+  if (falla && _procesosPop.nombre === nombre) _procesosPop.error = '✕ No se pudieron preparar los valores: ' + falla;
+  procesosPopDibujar();
 }
 // Aplica la propuesta (si hay), guarda la unidad y pasa a la siguiente
 async function procesosGuiaConfirmar(nombre) {
   const p = procesosCurrentProyecto, st = procesosStep2State, s = _procesosPop;
-  if (!s || s.trabajando || _procesosStep2ChatEnviando[nombre]) return;
+  if (!s || s.trabajando || _procesosGuiaIA === nombre || _procesosStep2ChatEnviando[nombre]) return;
+  { const h = procesosGuiaHoja(nombre);
+    if (!procesosSinIA(p) && !h.autoCompletado && !h.propuesta && !h.modoCalculo && !procesosManuales(h).length && !confirm(`"${nombre}" todavía tiene los valores de ejemplo de la planilla. ¿Confirmarla así?`)) return; }
   if (procesosSinIA(p)) { const f = procesosGuiaFaltantes(nombre); if (f.length && !confirm(`En ${nombre} todavía ${f.length === 1 ? 'falta 1 dato' : 'faltan ' + f.length + ' datos'}:\n\n${f.slice(0, 8).map(c => '• ' + c.label).join('\n')}${f.length > 8 ? '\n…' : ''}\n\nSe guarda como está (decisión tuya). ¿Guardar igual?`)) return; }
   s.trabajando = `Guardando ${nombre}…`; s.error = ''; st.ultimoErrorChat = null; procesosPopDibujar();
   let falla = '';
@@ -14874,8 +14882,9 @@ async function procesosGuiaConfirmar(nombre) {
   } catch (e) { falla = '✕ ' + e.message; }
   s.trabajando = '';
   if (_procesosPop !== s || procesosCurrentProyecto !== p) return;
-  if (falla) { s.error = falla; procesosPopDibujar(); return; }
-  procesosGuiaSiguiente(nombre);
+  if (falla) s.error = falla;
+  renderProcesosStepContent();
+  procesosPopDibujar();   // se queda en la unidad: con "Siguiente" o los pasos de arriba se sigue
 }
 
 // Lo adoptado y los resultados con rango de una unidad, para mostrarlo resumido
@@ -14893,23 +14902,27 @@ const procesosGuiaNum = v => String(procesosFormatearNumero(v));
 function procesosGuiaUnidadEstado(p, s) {
   const nombre = s.nombre, h = procesosGuiaHoja(nombre), safe = procesosSq(nombre), u = procesosUnidadesTren(p);
   const e = procesosGuiaEstado(nombre), enviando = !!_procesosStep2ChatEnviando[nombre];
-  const trabajando = s.trabajando || (enviando && !s.ocupado && !h.confirmada && !h.autoCompletado ? `La IA está preparando los valores de ${nombre}…` : '');
+  const enIA = _procesosGuiaIA === nombre || (enviando && !s.ocupado);
+  const trabajando = s.trabajando || (enIA ? `La IA está preparando los valores de ${nombre}…` : '');
   const model = procesosStep2State.hojaModels[nombre];
   const base = { titulo: nombre, subtitulo: `Unidad ${u.indexOf(nombre) + 1} de ${u.length} · ${e[1]}`, trabajando, mensajes: procesosPopMensajes(h.chat, model), ocupado: enviando,
     chatVacio: 'Preguntá por un valor o pedí un cambio.', placeholder: 'Ej: usá una altura de 4,5 m' };
-  if (trabajando) return Object.assign(base, { izquierda: '', pie: '' });
   const btn = (texto, fn, clase) => `<button class="btn ${clase || 'btn-secondary'}" style="width:auto" onclick="${fn}">${texto}</button>`;
+  if (trabajando) return Object.assign(base, { izquierda: '', puedeMoverse: !s.trabajando, pie: s.trabajando ? '' : btn('Siguiente →', `procesosGuiaSiguiente('${safe}')`) + '<span class="hint" style="margin:0;align-self:center">Podés ir a otra unidad y completarla a mano mientras tanto.</span>' });
   const aLista = btn('Abrir en la lista', `procesosPopCerrar();procesosStep2AbrirHoja('${safe}');setTimeout(()=>{const el=document.getElementById(procesosStep2PanelId('${safe}'));if(el)el.scrollIntoView({behavior:'smooth'})},80)`);
   if (h.modoCalculo) return Object.assign(base, { izquierda: `<p style="font-size:14px">Esta unidad se completa a mano (modo ${h.modoCalculo === 'excel' ? 'Mi Excel' : 'Simple'}).</p>`, pie: aLista + btn('Siguiente →', `procesosGuiaSiguiente('${safe}')`, 'btn-primary') });
-  if (!h.confirmada && !h.autoCompletado) {
-    const antes = u.slice(0, u.indexOf(nombre)).filter(x => !procesosGuiaHoja(x).confirmada);
-    return Object.assign(base, { izquierda: `<div class="ps2-espera"><div style="font-size:14px">Todavía no tiene valores.</div>${antes.length ? `<div class="hint" style="margin:0;max-width:420px">Falta guardar ${antes.map(esc).join(', ')}. Conviene ir en orden, porque esta unidad toma datos de las anteriores.</div>` : ''}${procesosSinIA(p) ? btn('📥 Completar con el Paso 1', `procesosGuiaSinIAUna('${safe}')`, 'btn-primary') + btn('✦ Proponer con IA', `procesosGuiaProponer('${safe}')`) : btn('✦ Proponer valores', `procesosGuiaProponer('${safe}')`, 'btn-primary')}</div>`, pie: btn('Saltear →', `procesosGuiaSiguiente('${safe}')`) });
+  const sinValores = !h.confirmada && !h.autoCompletado, manuales = procesosManuales(h);
+  const faltanAntes = sinValores ? u.slice(0, u.indexOf(nombre)).filter(x => !procesosGuiaHoja(x).confirmada) : [];
+  let hfUnidad = null; try { hfUnidad = procesosStep2GetHF(nombre); } catch (err) { /* hoja libre sin crear */ }
+  if (sinValores && (!hfUnidad || !procesosStep2State.hojaModels[nombre])) {
+    return Object.assign(base, { izquierda: `<div class="ps2-espera"><div style="font-size:14px">Todavía no tiene hoja de cálculo.</div>${btn('✦ Crearla con IA', `procesosGuiaProponer('${safe}')`, 'btn-primary')}</div>`, pie: btn('Siguiente →', `procesosGuiaSiguiente('${safe}')`) });
   }
   const hf = procesosStep2GetHF(nombre), modelo = procesosStep2State.hojaModels[nombre];
   const faltan = procesosSinIA(p) ? procesosGuiaFaltantes(nombre) : [];
   const vista = s.vista || (procesosVista(p) === 'completa' ? 'completa' : 'adoptados');
   const tab = (k, t) => `<button class="btn btn-sm ${vista === k ? 'btn-primary' : 'btn-secondary'}" style="width:auto" onclick="procesosPopVista('${k}')">${t}</button>`;
-  let izquierda = `${procesosHojaViejaAviso(nombre, h)}<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px">${tab('adoptados', 'Valores adoptados')}${tab('resultados', 'Resultados')}${tab('completa', 'Hoja completa')}</div>`;
+  const aviso = !sinValores ? '' : `<div style="padding:8px 10px;border-radius:8px;background:var(--surface2);margin:0 0 8px;font-size:12.5px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span style="flex:1;min-width:220px">${manuales.length ? `Escribiste ${manuales.length} dato${manuales.length === 1 ? '' : 's'} a mano; el resto son los de ejemplo de la planilla.` : 'Todavía no se definió: los valores que ves son los de ejemplo de la planilla.'} Completalos a mano o pedíselos a la IA.${faltanAntes.length ? ` Conviene ir en orden: ${faltanAntes.length === 1 ? 'falta confirmar ' + esc(faltanAntes[0]) : 'hay ' + faltanAntes.length + ' unidades anteriores sin confirmar'}.` : ''}</span><button class="btn btn-primary btn-sm" style="width:auto" onclick="procesosGuiaProponer('${safe}')">${manuales.length ? '✦ Completar el resto con IA' : '✦ Completar con IA'}</button><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosGuiaSinIAUna('${safe}')">📥 Traer lo del Paso 1</button></div>`;
+  let izquierda = `${procesosHojaViejaAviso(nombre, h)}${aviso}<div style="display:flex;gap:6px;flex-wrap:wrap;margin:0 0 8px">${tab('adoptados', 'Valores adoptados')}${tab('resultados', 'Resultados')}${tab('completa', 'Hoja completa')}</div>`;
   if (vista === 'resultados') {
     izquierda += procesosClaveHtml(nombre, procesosStep2State.claveAbierta === nombre) + procesosVerificacionesHtml(nombre, modelo, hf);
   } else {
@@ -14922,7 +14935,13 @@ function procesosGuiaUnidadEstado(p, s) {
     if (vista === 'adoptados') izquierda += procesosVerificacionesHtml(nombre, modelo, hf);
   }
   const listo = h.confirmada && !procesosStep2HojaDesactualizada(nombre);
-  return Object.assign(base, { ancho: true, izquierda, pie: (listo ? btn('Siguiente →', `procesosGuiaSiguiente('${safe}')`, 'btn-primary') : btn('✔ Está bien, guardar y seguir →', `procesosGuiaConfirmar('${safe}')`, 'btn-green')) + aLista + (procesosSinIA(p) ? btn('🔎 Revisar con IA', 'procesosGuiaRevisarIA()') : '') + (listo ? '' : btn(procesosSinIA(p) ? '✦ Proponer con IA' : '✦ Volver a proponer', `procesosGuiaProponer('${safe}')`)) });
+  const pie = (listo ? '<button class="btn btn-secondary" style="width:auto" disabled>✓ Confirmada</button>' : btn('✔ Confirmar', `procesosGuiaConfirmar('${safe}')`, 'btn-green'))
+    + btn('Siguiente →', `procesosGuiaSiguiente('${safe}')`, listo ? 'btn-primary' : 'btn-secondary')
+    + (sinValores || listo ? '' : btn('✦ Volver a proponer', `procesosGuiaProponer('${safe}')`))
+    + (h.borradorIA ? btn('↶ Deshacer lo de la IA', `procesosStep2DeshacerIA('${safe}')`) : '')
+    + (procesosSinIA(p) && !sinValores ? btn('🔎 Revisar con IA', 'procesosGuiaRevisarIA()') : '')
+    + aLista;
+  return Object.assign(base, { ancho: true, izquierda, pie });
 }
 
 function procesosPopVista(v) {
@@ -14935,7 +14954,7 @@ function procesosPopVista(v) {
 async function procesosGuiaTodas() {
   const p = procesosCurrentProyecto, st = procesosStep2State;
   if (st.guiaAuto) { procesosPopAbrir('auto'); return; }
-  const lista = procesosUnidadesTren(p).filter(n => { const h = procesosGuiaHoja(n); return !h.modoCalculo && !h.confirmada && !h.propuesta; });
+  const lista = procesosUnidadesTren(p).filter(n => { const h = procesosGuiaHoja(n); return !h.modoCalculo && !h.confirmada && !h.propuesta && !h.autoCompletado; });
   if (!lista.length) { procesosPopAbrir('resumen'); return; }
   const a = st.guiaAuto = { total: lista.length, i: 0, nombre: '', parar: false, errores: [] };
   st.avisoCriterios = true; procesosPopAbrir('auto');
@@ -14980,9 +14999,9 @@ function procesosGuiaResumen(p, s) {
   const cumpl = procesosSinVuelco(p) ? [] : (dd.cumplimiento || []);
   const izquierda = `${procesosSinIA(p) && st.guiaMsgSinIA ? `<p class="hint" style="margin:0 0 8px">${esc(st.guiaMsgSinIA)}</p>` : ''}${(st.guiaErrores || []).length ? `<p class="hint" style="color:var(--red)">No se pudieron completar:<br>${st.guiaErrores.map(esc).join('<br>')}</p>` : ''}${diagrama}${datos.map(bloque).join('')}${procesosGuiaServiciosHtml(p)}
     ${cumpl.length ? `<div class="card-label" style="margin:14px 0 4px">Cumplimiento de los límites de vuelco</div>${cumpl.map(r => `<div style="font-size:13px;color:${r.cumple ? 'var(--green)' : 'var(--red)'}">${r.cumple ? '✓' : '✕'} ${esc(r.parametro)}: ${esc(procesosGuiaNum(r.valor_final))} ${esc(r.unidad || '')} (límite ${esc(procesosGuiaNum(r.limite))})</div>`).join('')}` : ''}`;
-  const pie = (sanas.length ? `<button class="btn btn-green" style="width:auto" onclick="procesosGuiaGuardarSanas()">✓ Guardar ${sanas.length === 1 ? 'la que no tiene avisos' : `las ${sanas.length} sin avisos`}</button>` : '')
-    + (pendientes.length ? `<button class="btn ${sanas.length ? 'btn-secondary' : 'btn-primary'}" style="width:auto" onclick="procesosGuiaSiguiente('')">Ir a la primera pendiente →</button><span class="hint" style="margin:0;align-self:center">${pendientes.length === 1 ? 'Falta' : 'Faltan'} guardar ${pendientes.length} de ${u.length}.</span>`
-      : '<button class="btn btn-green" style="width:auto" onclick="procesosPopCerrar();procesosAvanzarPaso(3)">Continuar al Paso 3 →</button><span class="hint" style="margin:0;align-self:center">Todas las unidades están guardadas.</span>');
+  const pie = (sanas.length ? `<button class="btn btn-green" style="width:auto" onclick="procesosGuiaGuardarSanas()">✓ Confirmar ${sanas.length === 1 ? 'la que no tiene avisos' : `las ${sanas.length} sin avisos`}</button>` : '')
+    + (pendientes.length ? `<button class="btn ${sanas.length ? 'btn-secondary' : 'btn-primary'}" style="width:auto" onclick="procesosGuiaSiguiente('')">Ir a la primera pendiente →</button><span class="hint" style="margin:0;align-self:center">${pendientes.length === 1 ? 'Falta' : 'Faltan'} confirmar ${pendientes.length} de ${u.length}.</span>`
+      : '<button class="btn btn-green" style="width:auto" onclick="procesosPopCerrar();procesosAvanzarPaso(3)">Continuar al Paso 3 →</button><span class="hint" style="margin:0;align-self:center">Todas las unidades están confirmadas.</span>');
   return { titulo: 'Cómo quedó', subtitulo: 'El tren con los valores de cada unidad.', sinChat: true, trabajando: s.trabajando || '', izquierda, pie };
 }
 async function procesosGuiaGuardarSanas() {
@@ -15016,7 +15035,7 @@ function procesosStep2BarraHtml(p, ordenadas) {
   const item = (texto, fn, titulo, color) => `<button type="button" class="ps2-menu-item"${color ? ` style="color:${color}"` : ''} title="${esc(titulo || '')}" onclick="this.closest('details').open=false;${fn}">${texto}</button>`;
   const sinMat = ordenadas.filter(x => { const h = procesosGuiaHoja(x); return h.tipo !== 'auxiliar' && h.material !== 'equipo' && !(h.material && h.geometria); }).length;
   return `<div class="ps2-barra">
-      ${n ? `<button class="btn btn-primary" style="width:auto" onclick="procesosGuiaAbrir()">${ok === n ? '▦ Ver cómo quedó' : '✦ Definir valores paso a paso'}</button><span class="hint" style="margin:0">${ok} de ${n} unidades guardadas</span>` : '<span class="hint" style="margin:0">Todavía no hay unidades en el tren: marcalas abajo o pedile el tren a la IA en "⋯ Más".</span>'}
+      ${n ? `<button class="btn btn-primary" style="width:auto" onclick="procesosGuiaAbrir()">${ok === n ? '▦ Ver cómo quedó' : '✦ Definir valores paso a paso'}</button><span class="hint" style="margin:0">${ok} de ${n} unidades confirmadas</span>` : '<span class="hint" style="margin:0">Todavía no hay unidades en el tren: marcalas abajo o pedile el tren a la IA en "⋯ Más".</span>'}
       <span style="flex:1"></span>
       ${n ? `<button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosStep2TrenAbrirDesdeActual()" title="Agregar o sacar unidades, serie o paralelo, material y forma. No se aplica hasta que lo confirmes">✎ Cambiar el tren</button><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosStep2ToggleBalanceTren()" title="Cómo entra y cómo sale cada parámetro en cada unidad">📊 Balance</button><input type="file" id="procesos-step2-imp-file" accept=".xlsx" style="display:none" onchange="procesosStep2ImportarExcel(this)" />` : ''}
       <details class="ps2-menu"><summary class="btn btn-secondary btn-sm" style="width:auto">⋯ Más</summary><div class="ps2-menu-caja">
@@ -15025,13 +15044,57 @@ function procesosStep2BarraHtml(p, ordenadas) {
         ${n ? item('📥 Descargar valores (Excel)', 'procesosStep2ExportarExcel()', 'Una hoja por unidad, con los valores actuales') : ''}
         ${n ? item('📤 Importar valores (Excel)', "document.getElementById('procesos-step2-imp-file').click()", 'Del mismo formato que baja Descargar. Antes de aplicar muestra qué cambia') : ''}
         ${n ? item('🗑 Borrar valores definidos', 'procesosStep2BorrarValores()', 'Se conservan el tren, las conexiones y las filas propias', 'var(--red)') : ''}
-        <div class="ps2-menu-titulo">Cuando pedís valores, la IA…</div>
-        ${item((consulta ? '✓ ' : '　') + 'Te consulta antes de aplicar', 'procesosSetModo(true)')}
-        ${item((consulta ? '　' : '✓ ') + 'Los aplica y te los muestra', 'procesosSetModo(false)')}
       </div></details>
     </div>${sinMat ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-2px 0 10px"><span class="hint" style="margin:0;color:#b8860b">⚠ ${sinMat} unidad${sinMat === 1 ? '' : 'es'} sin material o forma.</span><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosStep2TrenAbrirDesdeActual()">Completar</button></div>` : ''}`;
 }
 document.addEventListener('click', e => { document.querySelectorAll('details.ps2-menu[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; }); });
+
+// Menú de material y forma que se abre tocando una unidad del diagrama
+let _procesosTrenMat = { nombre: '', todos: false };
+function procesosTrenMatDatos(nombre) {
+  const t = procesosStep2State.trenPropuesto;
+  if (t) { for (const g of t.grupos) if (g.tipo !== 'auxiliar') for (const i of g.instancias) if (i.nombre === nombre) return i; return null; }
+  return (((procesosCurrentProyecto || {}).diseno_data || {}).hojas || {})[nombre] || null;
+}
+function procesosTrenMatCerrar() { const m = document.getElementById('tren-mat-menu'); if (m) m.remove(); }
+function procesosTrenMatAbrir(el) {
+  procesosTrenMatCerrar();
+  _procesosTrenMat = { nombre: el.dataset.n, todos: false };
+  const r = el.getBoundingClientRect(), m = document.createElement('div');
+  m.id = 'tren-mat-menu'; m.className = 'tren-mat-menu'; document.body.appendChild(m);
+  procesosTrenMatDibujar();
+  m.style.left = Math.max(8, Math.min(r.left, window.innerWidth - m.offsetWidth - 8)) + 'px';
+  m.style.top = (r.bottom + 6 + m.offsetHeight > window.innerHeight ? Math.max(8, r.top - m.offsetHeight - 6) : r.bottom + 6) + 'px';
+}
+function procesosTrenMatDibujar() {
+  const m = document.getElementById('tren-mat-menu'); if (!m) return;
+  const nombre = _procesosTrenMat.nombre, i = procesosTrenMatDatos(nombre); if (!i) { procesosTrenMatCerrar(); return; }
+  const sel = (mapa, v, campo) => `<select onchange="procesosTrenMatElegir('${campo}',this.value)">${v ? '' : '<option value="">Sin definir</option>'}${Object.entries(mapa).map(([k, l]) => `<option value="${k}"${v === k ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  m.innerHTML = `<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px"><b style="flex:1;min-width:0">${esc(nombre)}</b><button type="button" class="btn btn-secondary btn-sm" style="width:auto;padding:1px 8px" onclick="procesosTrenMatCerrar()" aria-label="Cerrar">✕</button></div>
+    <span class="hint" style="margin:0">Material</span>${sel(PROCESOS_MATERIALES, i.material, 'material')}
+    ${i.material === 'equipo' ? '<p class="hint" style="margin:0 0 4px">Se compra hecho: no tiene forma que elegir.</p>' : `<span class="hint" style="margin:0">Forma</span>${sel(PROCESOS_GEOMETRIAS, i.geometria, 'geometria')}
+    <label style="display:flex;gap:6px;align-items:center;margin:0;font-size:12.5px"><input type="checkbox" style="width:auto" ${_procesosTrenMat.todos ? 'checked' : ''} onchange="_procesosTrenMat.todos=this.checked"> Aplicar lo que cambie a todos los tanques</label>`}`;
+}
+async function procesosTrenMatElegir(campo, v) {
+  if (!v) return;
+  const p = procesosCurrentProyecto, st = procesosStep2State, nombre = _procesosTrenMat.nombre;
+  const todos = _procesosTrenMat.todos && !(campo === 'material' && v === 'equipo');   // "equipo" es de cada máquina, no de los tanques
+  if (st.trenPropuesto) {
+    st.trenPropuesto.grupos.forEach(g => { if (g.tipo !== 'auxiliar') g.instancias.forEach(i => { if (i.nombre !== nombre && !(todos && i.material !== 'equipo')) return; i[campo] = v; if (i.material === 'equipo') i.geometria = null; }); });
+    procesosStep2CompletarMaterial(st.trenPropuesto.grupos, p);
+  } else {
+    const hojas = p.diseno_data.hojas || {};
+    const lista = todos ? (p.diseno_data.orden || []).filter(n => n === nombre || (hojas[n] && hojas[n].seleccionada && hojas[n].tipo !== 'auxiliar' && hojas[n].material !== 'equipo')) : [nombre];
+    for (const n of lista) {
+      if (campo === 'material') await procesosUnidadGuardar(n, h => { h.material = v; h.geometria = v === 'equipo' ? null : (h.geometria || 'rectangular'); }, p);
+      else { try { procesosStep2GetHF(n); } catch (e) { /* unidad sin hoja */ } await procesosUnidadForma(n, v); }
+      if (procesosCurrentProyecto !== p) return;
+    }
+  }
+  renderProcesosStepContent();
+  procesosTrenMatDibujar();
+}
+document.addEventListener('click', e => { const m = document.getElementById('tren-mat-menu'); if (m && !m.contains(e.target) && !(e.target.closest && e.target.closest('.tren-edit, #tren-mat-menu')) && document.contains(e.target)) m.remove(); });
 
 // ── Material y forma: el tren siempre llega definido (después se cambia lo que haga falta) ──
 function procesosStep2CompletarMaterial(grupos, p, sugerencia) {
@@ -15057,21 +15120,7 @@ function procesosStep2CompletarMaterial(grupos, p, sugerencia) {
   });
   return n;
 }
-const procesosStep2AvisoMaterial = n => `No estaba indicado el material o la forma de ${n} unidad${n === 1 ? '' : 'es'}: los completé. Revisalos en "Material y forma".`;
-function procesosStep2TrenMaterialHtml(grupos) {
-  const filas = []; grupos.forEach((g, gi) => { if (g.tipo !== 'auxiliar') g.instancias.forEach((inst, ii) => filas.push({ gi, ii, inst })); });
-  if (!filas.length) return '';
-  const sel = (mapa, v, fn, vacio) => `<select style="width:${mapa === PROCESOS_GEOMETRIAS ? 130 : 185}px;font-size:13px;padding:4px 8px;margin:0" onchange="${fn}">${vacio ? `<option value="">${vacio}</option>` : ''}${Object.entries(mapa).map(([k, l]) => `<option value="${k}" ${v === k ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
-  const deTanque = Object.assign({}, PROCESOS_MATERIALES); delete deTanque.equipo;
-  return `<div class="card" style="margin:12px 0"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><div class="card-label" style="margin:0;flex:1">Material y forma</div><span class="hint" style="margin:0">En todos los tanques:</span>${sel(deTanque, '', "procesosStep2TrenMaterialTodas('material',this.value)", 'material…')}${sel(PROCESOS_GEOMETRIAS, '', "procesosStep2TrenMaterialTodas('geometria',this.value)", 'forma…')}</div>
-    ${filas.map(f => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--border)"><span style="flex:1;min-width:160px;font-size:13px">${esc(f.inst.nombre)}</span>${sel(PROCESOS_MATERIALES, f.inst.material, `procesosStep2TrenSetMaterial(${f.gi},${f.ii},this.value)`)}${f.inst.material === 'equipo' ? '<span class="hint" style="margin:0;width:130px" title="Se compra hecho: no tiene forma que elegir">sin forma</span>' : sel(PROCESOS_GEOMETRIAS, f.inst.geometria, `procesosStep2TrenSetGeometria(${f.gi},${f.ii},this.value)`)}</div>`).join('')}
-    <p class="hint" style="margin:6px 0 0">"Equipo prefabricado" es lo que se compra hecho (DAF, deshidratador, tamiz…).</p></div>`;
-}
-function procesosStep2TrenMaterialTodas(campo, v) {
-  const t = procesosStep2State.trenPropuesto; if (!t || !v) return;
-  t.grupos.forEach(g => { if (g.tipo !== 'auxiliar') g.instancias.forEach(i => { if (i.material !== 'equipo') i[campo] = v; }); });
-  renderProcesosStepContent();
-}
+const procesosStep2AvisoMaterial = n => `No estaba indicado el material o la forma de ${n} unidad${n === 1 ? '' : 'es'}: los completé. Se cambian tocando la unidad en el diagrama.`;
 
 // Parámetros de la planilla (nombre, símbolo y unidad) para que los criterios se llamen como en las hojas
 function procesosParametrosPlanilla(p) {
@@ -15186,14 +15235,58 @@ function procesosA1PromptExtra(nombre, h, model, hf, consulta, esAuto) {
   t += procesosOcultasTxt(nombre, h, model);
   const conex = (((p.diseno_data || {}).mapeos || {})[nombre] || []).map(m => { const c = model.cells.find(x => x.ref === m.celda); return c ? `- ${c.ref} ${c.label}: ${(m.fuentes || []).map(procesosFuenteTxt).join(' + ')}` : ''; }).filter(Boolean);
   if (conex.length) t += '\n\nDATOS QUE SE ALIMENTAN SOLOS en esta unidad (los de "balance" salen del balance de parámetros del tren: NO los cambies; si te parecen mal, explicá por qué en "reply"):\n' + conex.join('\n') + '\n';
-  const fij = procesosListaFijadosTxt(model, hf, h);
+  const fij = procesosListaFijadosTxt(model, hf, esAuto ? Object.assign({}, h, { fijados: [...(h.fijados || []), ...procesosManuales(h)] }) : h);
   if (fij.length) t += `\n\nVALORES FIJADOS POR EL DISEÑADOR en esta unidad (son decisiones suyas, no errores: ${esAuto ? 'NO los podés cambiar' : 'no los cambies salvo que este mensaje del usuario te lo pida expresamente'}; si por ellos algo queda fuera de rango, NO lo "corrijas" tocándolos: avisalo en "reply" y proponé alternativas con su efecto):\n` + fij.map(x => '- ' + x).join('\n') + '\n';
   if (consulta) {
-    t += '\n\nEn "reply" y en cada "motivo" nombrá los parámetros por su NOMBRE y SÍMBOLO tal como figuran en la planilla (ej. "Volumen adoptado (V)"), nunca por la dirección de celda (como C45).\n\nMODO CONSULTA: lo que mandes en "acciones" es una PROPUESTA; no se aplica nada hasta que el diseñador la apruebe. En el "motivo" de cada acción decí en una frase simple de dónde sale el valor (Paso 1, requerimiento del pliego, rango de la planilla, criterio general confirmado, proyecto de referencia, o, si lo estás suponiendo, empezá con "Suposición:"). En "reply" sé breve (no repitas la lista de valores) y, si hay una decisión de diseño con alternativas razonables, preguntala ahí con el efecto de cada una. Si el usuario solo pregunta algo, respondé sin acciones.';
+    t += '\n\nEn "reply" y en cada "motivo" nombrá los parámetros por su NOMBRE y SÍMBOLO tal como figuran en la planilla (ej. "Volumen adoptado (V)"), nunca por la dirección de celda (como C45).\n\nBORRADOR: lo que mandes en "acciones" se carga en la hoja como borrador; el diseñador lo revisa y lo confirma o lo deshace. En el "motivo" de cada acción decí en una frase simple de dónde sale el valor (Paso 1, requerimiento del pliego, rango de la planilla, criterio general confirmado, proyecto de referencia, o, si lo estás suponiendo, empezá con "Suposición:"). En "reply" sé breve (no repitas la lista de valores) y, si hay una decisión de diseño con alternativas razonables, preguntala ahí con el efecto de cada una. Si el usuario solo pregunta algo, respondé sin acciones.';
     const pr = h.propuesta;
     if (pr && (pr.items || []).length) t += '\n\nPROPUESTA PENDIENTE (todavía sin aplicar; si el usuario pide cambios, mandá en "acciones" SOLO las celdas que cambian respecto de ella):\n' + pr.items.map(i => `- ${i.ref} ${i.label}: ${i.formula ? i.formula : i.valor}${i.incluir ? '' : ' (el diseñador la destildó)'}`).join('\n');
   }
   return t;
+}
+
+// ── Borrador de la IA: lo que cargó queda marcado en la hoja y se puede deshacer ──
+const procesosManuales = h => Object.keys((h && h.motivos) || {}).filter(r => (h.motivos[r] || {}).origen === 'edición manual');
+function procesosBorradorIAFoto(h) {
+  const f = JSON.parse(JSON.stringify({ valores: h.valores || {}, formulas: h.formulas || {}, motivos: h.motivos || {}, celdasForzadas: h.celdasForzadas || [], fijados: h.fijados || [], fijadosForzo: h.fijadosForzo || [] }));
+  if (h.filasExtra !== undefined) f.filasExtra = JSON.parse(JSON.stringify(h.filasExtra));
+  if (h.libre) f.libre = JSON.parse(JSON.stringify(h.libre));
+  f.conIA = Object.values(f.motivos).some(m => m.origen !== 'edición manual');
+  f.confirmada = !!h.confirmada;
+  return f;
+}
+function procesosBorradorIAAnotar(h, previo, antes, estructura) {
+  const b = h.borradorIA ? JSON.parse(JSON.stringify(h.borradorIA)) : { previo: JSON.parse(JSON.stringify(previo)), cambios: {}, estructura: false };
+  Object.keys(antes).forEach(r => {
+    if (b.cambios[r] !== undefined) return;
+    b.cambios[r] = antes[r];
+    ['valores', 'formulas'].forEach(k => { if (previo[k][r] === undefined) delete b.previo[k][r]; else b.previo[k][r] = previo[k][r]; });
+    b.previo.celdasForzadas = b.previo.celdasForzadas.filter(x => x !== r).concat(previo.celdasForzadas.includes(r) ? [r] : []);
+  });
+  if (estructura && !b.estructura) { b.estructura = true; b.previo.filasExtra = previo.filasExtra; b.previo.libre = previo.libre; }
+  h.borradorIA = b;
+}
+// Vuelve las celdas que cambió la IA a como estaban; lo escrito a mano después se conserva
+function procesosBorradorIARestaurar(h) {
+  const b = h.borradorIA, pr = b.previo, tocadas = Object.keys(b.cambios);
+  const aMano = procesosManuales(h).filter(r => !tocadas.includes(r));
+  ['valores', 'formulas'].forEach(k => { const o = Object.assign({}, h[k]); tocadas.forEach(r => { if (pr[k][r] === undefined) delete o[r]; else o[r] = pr[k][r]; }); h[k] = o; });
+  const motivos = Object.assign({}, pr.motivos); aMano.forEach(r => { motivos[r] = h.motivos[r]; }); h.motivos = motivos;
+  h.celdasForzadas = (h.celdasForzadas || []).filter(r => !tocadas.includes(r)).concat(pr.celdasForzadas.filter(r => tocadas.includes(r)));
+  h.fijados = pr.fijados.slice(); h.fijadosForzo = pr.fijadosForzo.slice();
+  if (b.estructura) { if (pr.filasExtra === undefined) delete h.filasExtra; else h.filasExtra = pr.filasExtra; if (pr.libre) h.libre = pr.libre; }
+  h.autoCompletado = pr.conIA; h.confirmada = !!pr.confirmada && aMano.every(r => String(h.valores[r]) === String(pr.valores[r])); delete h.borradorIA;
+}
+async function procesosStep2DeshacerIA(nombre) {
+  const p = procesosCurrentProyecto, h0 = (((p || {}).diseno_data || {}).hojas || {})[nombre]; if (!h0 || !h0.borradorIA) return;
+  const oc = procesosIAOcupada(); if (oc) { alert(`La IA está trabajando en "${oc}": esperá a que termine.`); return; }
+  if (!confirm(`¿Deshacer lo que cargó la IA en "${nombre}"? Vuelve a como estaba antes; lo que escribiste vos a mano se conserva.`)) return;
+  const s = _procesosPop; if (s) { s.trabajando = 'Deshaciendo…'; procesosPopDibujar(); }
+  try {
+    await procesosStep2GuardarSinDesconfirmar(nombre, h => { procesosBorradorIARestaurar(h); h.chat = (h.chat || []).concat([{ role: 'assistant', content: '↶ Deshice lo que había cargado.' }]); }, p);
+    await procesosStep2CargarPlanilla(false);   // se rearman las hojas con lo que quedó guardado
+    if (procesosCurrentProyecto === p) { try { procesosStep2GetHF(nombre); procesosStep2PropagarCadena(nombre); } catch (e) { /* con lo que haya */ } renderProcesosStepContent(); }
+  } finally { if (s) s.trabajando = ''; if (_procesosPop) procesosPopDibujar(); }
 }
 
 // ── Propuesta de valores ──
@@ -15236,30 +15329,6 @@ function procesosPropuestaAccion(i) {
   if (!i.editado && procesosIgualV(i.actual, i.valor) && !(i.fijar && !i.estabaFijado)) return null;   // se mantiene: no hace falta tocar la celda
   return { tipo: 'set', celda: i.ref, valor: isNaN(Number(i.valor)) ? String(i.valor) : Number(i.valor), motivo: i.editado ? 'adoptado por el diseñador' : i.motivo, delDisenador: !!i.editado };
 }
-async function procesosPropuestaCambiar(nombre, mutar) {
-  await procesosStep2GuardarSinDesconfirmar(nombre, h => { if (!h.propuesta) return; const pr = Object.assign({}, h.propuesta, { items: h.propuesta.items.map(i => Object.assign({}, i)) }); mutar(pr, h); h.propuesta = pr; });
-  procesosStep2RenderHojaPanel();
-}
-function procesosPropuestaSet(nombre, ref, texto) {
-  const mod = procesosStep2State.hojaModels[nombre], cel = mod && mod.cells.find(x => x.ref === ref), opc = cel && procesosPIAOpciones(nombre, cel);
-  const t = String(texto).trim().replace(/\s/g, ''), n = opc ? procesosOpcionElegida(opc, texto) : Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t);
-  if (opc ? n == null : (t === '' || !isFinite(n))) { alert('Escribí un número (para decimales podés usar coma o punto).'); procesosStep2RenderHojaPanel(); return; }
-  procesosPropuestaCambiar(nombre, pr => { const i = pr.items.find(x => x.ref === ref); if (i) Object.assign(i, { valor: n, formula: '', editado: true, incluir: true, fijar: true }); });   // lo que corrige el diseñador queda fijado
-}
-function procesosPropuestaMarca(nombre, ref, campo, v) { procesosPropuestaCambiar(nombre, pr => { const i = pr.items.find(x => x.ref === ref); if (i) i[campo] = !!v; }); }
-function procesosPropuestaEstructura(nombre, v) { procesosPropuestaCambiar(nombre, pr => { pr.incluirEstructura = !!v; }); }
-// "Otros datos de entrada": sumar uno a la propuesta para revisarlo o cambiarlo
-function procesosPropuestaSumar(nombre, ref) {
-  const model = procesosStep2State.hojaModels[nombre], c = model.cells.find(x => x.ref === ref); if (!c) return;
-  const v = procesosStep2ValorGuardable(procesosStep2GetHF(nombre).getCellValue({ sheet: 0, row: c.row, col: c.col }));
-  procesosPropuestaCambiar(nombre, (pr, h) => { if (!pr.items.some(i => i.ref === ref)) pr.items.push({ ref, label: c.label, unidad: c.unidad || '', rango: c.rango || '', actual: v, valor: v, formula: '', motivo: 'sumado por el diseñador para revisarlo', incluir: true, fijar: procesosFijados(h).has(ref), estabaFijado: procesosFijados(h).has(ref), editado: false }); });
-}
-function procesosPropuestaPorQue(nombre, ref) {
-  const h = ((procesosCurrentProyecto.diseno_data || {}).hojas || {})[nombre] || {}, i = h.propuesta && h.propuesta.items.find(x => x.ref === ref); if (!i) return;
-  const c = ((procesosStep2State.hojaModels[nombre] || {}).cells || []).find(x => x.ref === ref);
-  procesosPopAbrir('unidad', nombre);
-  procesosPopEnviar(`¿Por qué proponés ${i.formula || i.valor} para "${i.label}"${c && c.simbolo ? ' (' + c.simbolo + ')' : ''}? Explicámelo y decime qué alternativas hay y qué efecto tiene cada una. No cambies nada.`);
-}
 async function procesosPropuestaDescartar(nombre) {
   if (!confirm('¿Descartar la propuesta? No se cambió ningún valor de la hoja.')) return;
   await procesosStep2GuardarSinDesconfirmar(nombre, h => { delete h.propuesta; h.autoCompletado = false; h.chat = (h.chat || []).concat([{ role: 'assistant', content: 'Propuesta descartada: no se cambió nada.' }]); });
@@ -15273,48 +15342,20 @@ async function procesosPropuestaAplicar(nombre) {
   // los candados se definen según lo que quedó marcado en la propuesta
   const antes = { fijados: (h.fijados || []).slice(), fijadosForzo: (h.fijadosForzo || []).slice() };
   const nIncl = pr.items.filter(i => i.incluir).length;
-  const ok = await procesosStep2ChatSend(nombre, `✔ Aplicar la propuesta revisada (${nIncl} valor${nIncl === 1 ? '' : 'es'}).`, pr.modoUsuario, { parsed: { reply: 'Apliqué la propuesta que revisaste.', acciones, estructura }, candados: pr.items.filter(i => i.incluir).map(i => ({ ref: i.ref, fijar: !!i.fijar })), antes });
-  if (ok && procesosCurrentProyecto === p) {
-    const sig = procesosStep2SiguientePendiente(nombre);
-    if (sig) showMsg('procesos-step2-chat-status', 'success', `✓ Aplicado. Revisá la hoja y guardala; después seguí con "${sig}".`);
-  }
+  await procesosStep2ChatSend(nombre, `Cargá en la hoja los ${nIncl} valor${nIncl === 1 ? '' : 'es'} propuestos.`, pr.modoUsuario, { parsed: { reply: 'Los cargué en la hoja como borrador: revisalos y confirmá.', acciones, estructura }, candados: pr.items.filter(i => i.incluir).map(i => ({ ref: i.ref, fijar: !!i.fijar })), antes });
 }
-const procesosStep2Pendientes = () => { const dd = (procesosCurrentProyecto && procesosCurrentProyecto.diseno_data) || {}; return (dd.orden || []).filter(n => dd.hojas && dd.hojas[n] && dd.hojas[n].seleccionada && !dd.hojas[n].confirmada); };
-const procesosStep2SiguientePendiente = actual => { const l = procesosStep2Pendientes(), dd = procesosCurrentProyecto.diseno_data; return l.find(n => n !== actual && !dd.hojas[n].autoCompletado && !dd.hojas[n].propuesta) || null; };
 
 function procesosPropuestaCardHtml(nombre, h, model) {
-  const pr = h.propuesta; if (!pr) return '';
-  const safe = procesosSq(nombre), n = pr.items.length;
-  return `<div id="ps2-propuesta" style="border:2px solid var(--blue);border-radius:var(--radius);padding:10px 14px;margin-bottom:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-    <div style="flex:1;min-width:220px"><b>📝 Hay una propuesta para revisar</b><div class="hint" style="margin:0">${n} parámetro${n === 1 ? '' : 's'} · todavía no se cambió nada.</div></div>
-    <button class="btn btn-primary btn-sm" style="width:auto" onclick="procesosPopAbrir('unidad','${safe}')">Revisar la propuesta</button><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosPropuestaDescartar('${safe}')">Descartar</button></div>`;
-}
-// Guarda la respuesta de la IA como propuesta (o solo como respuesta si no propone cambios)
-async function procesosPropuestaRecibir(nombre, p, hPrev, parsed, info) {
-  const hayCambios = (parsed.acciones || []).length || (parsed.estructura && parsed.estructura.length);
-  const dd = Object.assign({}, p.diseno_data); dd.hojas = Object.assign({}, dd.hojas);
-  const h = Object.assign({}, dd.hojas[nombre], hPrev);
-  let texto = parsed.reply || '(sin respuesta)';
-  // En un pedido de MAIA ("Proponer valores") lo fijado no se toca: si la IA igual intenta cambiarlo, ese cambio ni siquiera entra en la propuesta
-  const intentos = [];
-  if (info.esAuto && (parsed.acciones || []).length) {
-    const model = procesosStep2State.hojaModels[nombre], hf = procesosStep2GetHF(nombre), fij = procesosFijados(h);
-    parsed = Object.assign({}, parsed, { acciones: parsed.acciones.filter(a => {
-      const ref = procesosRefDeAccion(a), c = model.cells.find(x => x.ref === ref); if (!c || !fij.has(ref)) return true;
-      if (a.tipo === 'set' && procesosIgualV(hf.getCellValue({ sheet: 0, row: c.row, col: c.col }), Number(a.valor))) return true;   // propone mantenerlo
-      intentos.push(`${c.label} (${ref}) está fijado por vos (🔒): no se propone cambiarlo`); return false;
-    }) });
-  }
-  if (hayCambios) { h.propuesta = procesosPropuestaArmar(nombre, h, parsed); h.propuesta.fallidas = (h.propuesta.fallidas || []).concat(intentos); h.propuesta.modoUsuario = !info.esAuto; texto += '\n\n📝 Dejé la propuesta arriba para que la revises. Todavía no cambié nada.'; }
-  else if (info.esAuto && !h.propuesta) { h.autoCompletado = false; texto += '\n\n(La IA no devolvió valores para proponer: no se cambió nada.)'; }
-  h.chat = (hPrev.chat || []).concat([{ role: 'assistant', content: texto }]);
-  dd.hojas[nombre] = h;
-  await procesosSaveProyecto({ diseno_data: dd }, p);
+  const pr = h.propuesta, safe = procesosSq(nombre);
+  const caja = (titulo, texto, botones) => `<div id="ps2-propuesta" style="border:2px solid var(--blue);border-radius:var(--radius);padding:10px 14px;margin-bottom:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:220px"><b>${titulo}</b><div class="hint" style="margin:0">${texto}</div></div>${botones}</div>`;
+  if (!pr) return h.borradorIA ? caja('✦ La IA cargó valores en esta hoja', 'Están marcados con lo que había antes. Quedan sin confirmar.', `<button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosStep2DeshacerIA('${safe}')">↶ Deshacer</button>`) : '';
+  const n = pr.items.length;
+  return caja('📝 Hay valores propuestos sin cargar', `${n} parámetro${n === 1 ? '' : 's'}.`, `<button class="btn btn-primary btn-sm" style="width:auto" onclick="procesosPopAbrir('unidad','${safe}')">Cargar y ver en la hoja</button><button class="btn btn-secondary btn-sm" style="width:auto" onclick="procesosPropuestaDescartar('${safe}')">Descartar</button>`);
 }
 // Va en los pedidos de valores a la IA
 const PROC_REGLA_DATOS_PROYECTO = 'DATOS DEL PROYECTO (caudales, calidad de ingreso, población, temperaturas, límites de vuelco): no son decisiones de diseño. Se usan TAL CUAL figuran en el pliego o en el Paso 1 (o lo que sale de la unidad anterior o del balance): la celda queda IGUAL a ese dato, nunca "menor que". No los recalcules ni los reemplaces: si el caudal ya está definido, no lo vuelvas a calcular con habitantes × dotación ni le apliques factores que nadie pidió. Si un dato no está en ningún lado, no lo inventes: dejalo sin cargar y preguntalo (un factor de pico u otro criterio que falte, proponelo marcado como "Suposición:").';
 const PROC_REGLA_DECIDIR = 'LAS DECISIONES DE DISEÑO VIENEN EN BLANCO A PROPÓSITO: decidilas según ESTE proyecto y explicá por qué. Si una nota dice "Referencia habitual", es solo orientativa: no es un valor adoptado ni hay que usarlo por defecto. Elegí PRIMERO las opciones en blanco (forma, sistema de aireación, agitadores, tipo, punto de purga) y después completá solo las filas de la opción elegida; las de las otras opciones dejalas vacías.';
-const PROCESOS_A1_PEDIDO = 'PROPONÉ LOS VALORES ADOPTADOS DE ESTA UNIDAD para que el diseñador los revise antes de calcular. Incluí en "acciones" TODOS los datos de entrada que son una decisión de diseño de esta unidad, aunque ya tengan un valor (en ese caso mandá el mismo valor y explicá por qué lo mantenés), y completá los que falten. No incluyas datos que vienen conectados de otra unidad o del Paso 1 salvo que estén mal. ' + PROC_REGLA_DATOS_PROYECTO + ' ' + PROC_REGLA_DECIDIR + ' Usá "probar_valores" para que los resultados cumplan lo máximo posible y recién después llamá a "aplicar_cambios" con la propuesta final.';
+const PROCESOS_A1_PEDIDO = 'PROPONÉ LOS VALORES ADOPTADOS DE ESTA UNIDAD para que el diseñador los revise. Incluí en "acciones" TODOS los datos de entrada que son una decisión de diseño de esta unidad, aunque ya tengan un valor (en ese caso mandá el mismo valor y explicá por qué lo mantenés), y completá los que falten. No incluyas datos que vienen conectados de otra unidad o del Paso 1 salvo que estén mal. ' + PROC_REGLA_DATOS_PROYECTO + ' ' + PROC_REGLA_DECIDIR + ' Usá "probar_valores" para que los resultados cumplan lo máximo posible y recién después llamá a "aplicar_cambios" con la propuesta final.';
 
 // ── Vista "valores adoptados" de una unidad ──
 const procesosVista = p => procesosStep2State.vista || (procesosModoConsulta(p) ? 'adoptados' : 'completa');
@@ -16080,7 +16121,7 @@ async function procesosGuiaSinIAUna(nombre) {
   s.trabajando = ''; if (_procesosPop === s) procesosPopDibujar();
 }
 function procesosGuiaRevisarIA() {
-  procesosPopEnviar('🔎 Revisá los valores de esta unidad, que cargué a partir del Paso 1: decime si hay algo mal, fuera de rango o incoherente con las demás unidades. Si está todo bien, decímelo y no propongas cambios; si ves un error claro, proponelo para que yo decida.');
+  procesosPopEnviar('🔎 Revisá los valores de esta unidad y decime si hay algo mal, fuera de rango o incoherente con las demás unidades. NO cambies nada: si ves un error, explicame qué cambiarías y por qué, y yo te lo pido.');
 }
 // ── Pantalla: grupos compartidos del proyecto ──
 function procesosServiciosCardHtml(p) {
@@ -17375,7 +17416,7 @@ function procesosStep2TrenDiagramaHtml(grupos, opts) {
   etapasLodos.forEach(({ gi }) => (flujo.porGrupo[gi] || []).forEach(e => { if (e.tipo === 'lodos' && e.gi !== gi) generanLodos.add(e.gi); }));
   const sueltas = auxiliares.filter(a => !conEtapa.has(a));
   const matDe = nombre => { for (const gg of grupos) for (const ii of gg.instancias) if (ii.nombre === nombre) return [ii.material && (PROCESOS_MATERIALES[ii.material] || ii.material), ii.geometria && (PROCESOS_GEOMETRIAS[ii.geometria] || ii.geometria)].filter(Boolean).join(' · ') || 'material y forma sin definir'; return ''; };
-  const caja = (nombre, extra) => `<div style="border:1px solid var(--border);background:var(--surface);border-radius:8px;padding:6px 10px;font-size:12px;font-weight:600;text-align:center;color:var(--text)${extra || ''}">${esc(nombre)}${confirmadas[nombre] ? ' <span style="color:var(--green)">✓</span>' : ''}${matDe(nombre) ? `<div style="font-size:10px;font-weight:400;color:var(--text2);margin-top:2px">${matDe(nombre) === PROCESOS_MATERIALES.equipo ? '📦' : '🧱'} ${esc(matDe(nombre))}</div>` : ''}</div>`;
+  const caja = (nombre, extra) => `<div ${opts.editable && matDe(nombre) ? `class="tren-edit" role="button" tabindex="0" title="Cambiar material y forma" data-n="${esc(nombre)}" onclick="procesosTrenMatAbrir(this)" onkeydown="if(event.key==='Enter')procesosTrenMatAbrir(this)"` : ''} style="border:1px solid var(--border);background:var(--surface);border-radius:8px;padding:6px 10px;font-size:12px;font-weight:600;text-align:center;color:var(--text)${extra || ''}">${esc(nombre)}${confirmadas[nombre] ? ' <span style="color:var(--green)">✓</span>' : ''}${matDe(nombre) ? `<div style="font-size:10px;font-weight:400;color:var(--text2);margin-top:2px">${matDe(nombre) === PROCESOS_MATERIALES.equipo ? '📦' : '🧱'} ${esc(matDe(nombre))}${opts.editable ? ' ▾' : ''}</div>` : ''}</div>`;
   const flecha = (txt) => `<div style="align-self:center;padding:0 4px;color:var(--text2);font-size:18px;line-height:1">${txt || '→'}</div>`;
   const ultimaLiquida = etapas.length ? etapas[etapas.length - 1].gi : null;
   // ¿El tren es una línea simple, o tiene ramas (dos corrientes que van por
@@ -17727,10 +17768,10 @@ function procesosStep2TrenPropuestoHtml() {
     </div>
     <div class="card" style="margin-bottom:12px">
       <div class="card-label">Diagrama del tren</div>
-      ${procesosStep2TrenDiagramaHtml(st.trenPropuesto.grupos)}
+      <p class="hint" style="margin:0 0 6px">Tocá una unidad para cambiar su material y forma.</p>
+      ${procesosStep2TrenDiagramaHtml(st.trenPropuesto.grupos, { editable: true })}
     </div>
     ${procesosPlanTrenPropuestoHtml(st.trenPropuesto.grupos)}
-    ${procesosStep2TrenMaterialHtml(st.trenPropuesto.grupos)}
     ${procesosStep2TrenVerificacionHtml(st)}
     ${procesosStep2TrenAlternativaHtml(st)}
     ${st.trenEdicionManual ? st.trenPropuesto.grupos.map(grupoHtml).join('') : ''}
@@ -17815,7 +17856,11 @@ function procesosStep2TrenSetEtapaAsociada(gi, etapaAsociada) {
   procesosStep2State.trenPropuesto.grupos[gi].etapaAsociada = etapaAsociada || null;
 }
 function procesosStep2TrenCancelar() {
-  const st = procesosStep2State;
+  const st = procesosStep2State, p = procesosCurrentProyecto;
+  if (st.trenPropuesto && !st.trenDesdeActual && p) {   // descartada: no se vuelve a pedir sola
+    const dd = Object.assign({}, p.diseno_data, { tren_manual: true }); delete dd.tren_propuesto;
+    procesosSaveProyecto({ diseno_data: dd }, p).catch(e => console.warn('No se pudo guardar:', e.message));
+  }
   st.trenPropuesto = null; st.trenChat = []; st.trenHistorial = []; st.trenDesdeActual = false; st.trenEdicionManual = false;
   renderProcesosStepContent();
 }
@@ -17892,6 +17937,7 @@ async function procesosStep2TrenAplicar(opts) {
   });
   dd.orden = procesosAuxAlFinal(orden, dd.hojas);
   st.trenPropuesto = null; st.trenChat = []; st.trenHistorial = []; st.trenDesdeActual = false; st.trenEdicionManual = false; st.trenAlternativa = null;
+  delete dd.tren_propuesto; delete dd.tren_manual;
   await procesosSaveProyecto({ diseno_data: dd }, p);
   await procesosV2SincronizarLodos(p);
   if (procesosCurrentProyecto === p) {
@@ -18069,7 +18115,7 @@ async function procesosStep2BorrarValores(nombreUnica) {
   const txt = nombreUnica ? `la unidad "${nombreUnica}"` : `las ${nombres.length} unidades del tren`;
   if (!confirm(`Se van a borrar los valores definidos de ${txt}: los datos cargados o adoptados, su motivo y el estado "definida". Quedan las conexiones entre unidades, las fórmulas y filas propias y el chat. No se puede deshacer. ¿Seguir?`)) return;
   const nd = Object.assign({}, dd); nd.hojas = Object.assign({}, dd.hojas);
-  nombres.forEach(n => { const h = Object.assign({}, nd.hojas[n]); h.valores = {}; h.motivos = {}; h.celdasForzadas = []; h.fijados = []; h.fijadosForzo = []; delete h.propuesta; delete h.aMedida; h.confirmada = false; h.autoCompletado = false; delete h.confirmada_at; delete h.valoresConEtiqueta; delete h.plantaCompacta; nd.hojas[n] = h; });
+  nombres.forEach(n => { const h = Object.assign({}, nd.hojas[n]); h.valores = {}; h.motivos = {}; h.celdasForzadas = []; h.fijados = []; h.fijadosForzo = []; delete h.propuesta; delete h.borradorIA; delete h.aMedida; h.confirmada = false; h.autoCompletado = false; delete h.confirmada_at; delete h.valoresConEtiqueta; delete h.plantaCompacta; nd.hojas[n] = h; });
   delete nd.cumplimiento; delete nd.ponderaciones;
   const st = procesosStep2State; st.hojaAbierta = null; st.balance = null; st.balanceTrenVisible = false; st.balanceAbierto = {};
   showMsg('procesos-step2-status', 'loading', 'Borrando los valores y volviendo a armar las planillas...');
@@ -18826,6 +18872,8 @@ function procesosStep2FilasDe(nombre, vistaPedida, faltan) {
       else if (r.estado === 'no_cumple') infoLineas.push(`<span style="color:var(--red);font-weight:600" title="Requerimiento del pliego: ${esc(it.requerimiento)}">✗ pliego pide ${esc(procesosStep2ReqRangoTxt(it, model))}</span> ${procesosFuenteChips((it.requerimiento || '') + ' ' + (it.fuente || ''))}`);
     });
     if (faltan && faltan.has(c.ref)) infoLineas.unshift('<b style="color:#b8860b">Falta completar</b>');
+    const antesIA = h.borradorIA && h.borradorIA.cambios ? h.borradorIA.cambios[c.ref] : undefined;
+    if (antesIA !== undefined) infoLineas.unshift(`<span style="color:var(--blue);font-weight:600">✦ Lo puso la IA</span> · antes: ${esc(antesIA)}`);
     const moCelda = (h.motivos || {})[c.ref];
     if (moCelda) infoLineas.push(`<span title="${esc(moCelda.motivo + ' — ' + moCelda.origen + ', ' + moCelda.fecha)}">📝 ${esc(moCelda.motivo.length > 90 ? moCelda.motivo.slice(0, 88) + '…' : moCelda.motivo)}</span> ${procesosFuenteChips(moCelda.motivo)}`);
     const refTag = `<span style="font-family:monospace;font-size:11px;font-weight:600;color:var(--text2);background:var(--surface2);border-radius:4px;padding:0 4px;margin-right:5px">${esc(c.ref)}</span>`;
@@ -18847,7 +18895,7 @@ function procesosStep2FilasDe(nombre, vistaPedida, faltan) {
       ? `<button class="ps2-ab" onclick="procesosStep2FilaOcultar('${safe}','${c.ref}',false)" title="Volver a mostrar esta fila">👁‍🗨 Mostrar</button>`
       : `<button class="ps2-ab" onclick="procesosStep2FilaAgregar('${safe}','${c.ref}')" title="Agregar una fila propia debajo de esta">＋</button>${h.libre ? '' : `<button class="ps2-ab" onclick="procesosStep2PickerAbrir('${safe}','${c.ref}')" title="Usar un valor de otra unidad del tren en la fórmula de esta fila">🔗</button>`}<button class="ps2-ab" onclick="procesosStep2FilaOcultar('${safe}','${c.ref}',true)" title="Ocultar esta fila (sigue calculándose, solo no se muestra ni pasa a los pasos siguientes)">👁</button>`}${c.extra ? `<button class="ps2-ab" onclick="procesosStep2FilaEliminar('${safe}','${c.id}')" title="Eliminar esta fila propia">🗑</button>` : ''}${c.formulaEditada ? `<button class="ps2-ab" onclick="procesosStep2RestaurarFormula('${safe}','${c.ref}')" title="Volver a la fórmula original del Excel">↺</button>` : ''}</span>`;
     return `
-    <div class="ps2-row"${oculta ? ' style="opacity:.5"' : ''}>
+    <div class="ps2-row${antesIA !== undefined ? ' ia' : ''}"${oculta ? ' style="opacity:.5"' : ''}>
       <span class="ps2-key">${refTag}${c.extra ? `<input class="ps2-edit" style="width:calc(100% - 52px)" value="${esc(c.label)}" placeholder="Nombre de la fila" onchange="procesosStep2FilaCampo('${safe}','${c.id}','label',this.value)" />` : esc(c.label)}</span>
       ${c.extra ? `<input class="ps2-edit" style="text-align:center" value="${esc(c.simbolo||'')}" placeholder="sím." onchange="procesosStep2FilaCampo('${safe}','${c.id}','simbolo',this.value)" />` : `<span class="ps2-simbolo" title="${esc(c.simbolo||'')}">${c.simbolo?esc(c.simbolo):''}</span>`}
       ${valorHtml}
@@ -19633,6 +19681,7 @@ async function procesosStep2SetValor(nombre, cellRef, val) {
   // para que no se recalcule ni se vuelva a pisar desde su origen (el Excel no se toca).
   if (cell.isFormula || ((dd.mapeos || {})[nombre] || []).some(m => m.celda === cellRef)) h.celdasForzadas = Array.from(new Set([...(h.celdasForzadas || []), cellRef]));
   h.motivos = Object.assign({}, h.motivos, { [cellRef]: { motivo: 'lo cargó o modificó el usuario a mano', origen: 'edición manual', fecha: new Date().toLocaleDateString('es-AR') } });
+  if (h.borradorIA && h.borradorIA.cambios[cellRef] !== undefined) { const c2 = Object.assign({}, h.borradorIA.cambios); delete c2[cellRef]; h.borradorIA = Object.assign({}, h.borradorIA, { cambios: c2 }); }
   h.confirmada = false;
   dd.hojas[nombre] = h;
   // Planta compacta: si se cambió una de las dimensiones del modelo aplicado, se ofrece guardar el valor en el modelo (Cfg Procesos IA)
@@ -19831,7 +19880,9 @@ let _procesosStep2Bloqueadas = null; // { refs:Set, modelo } mientras corre un p
 function procesosStep2EjecutarAcciones(model, hf, acciones, cb) {
   const res = { fallidas: [], tocadas: [] }, porRef = r => model.cells.find(c => c.ref === r), blq = _procesosStep2Bloqueadas, fij = _procesosStep2Fijados;
   const bloqueada = c => !!(blq && blq.refs.has(c.ref)) || !!(fij && fij.has(c.ref));
-  const avisoBloqueo = (tipo, c) => !(blq && blq.refs.has(c.ref)) ? `"${tipo}" ${c.ref} ${c.label}: está FIJADO por el diseñador (🔒) y no se modifica — dejalo como está; si por ese valor algo no cumple, avisalo en tu respuesta y proponé alternativas (para cambiarlo, el diseñador tiene que sacarle el candado)`
+  const avisoBloqueo = (tipo, c) => !(blq && blq.refs.has(c.ref)) ? (fij.aMano && fij.aMano.has(c.ref)
+    ? `"${tipo}" ${c.ref} ${c.label}: lo escribió el diseñador a mano y no se pisa en un pedido general — dejalo como está; si ese valor no conviene, avisalo y decí cuál pondrías`
+    : `"${tipo}" ${c.ref} ${c.label}: está FIJADO por el diseñador (🔒) y no se modifica — dejalo como está; si por ese valor algo no cumple, avisalo en tu respuesta y proponé alternativas (para cambiarlo, el diseñador tiene que sacarle el candado)`)
     : blq.enlazadas && blq.enlazadas.has(c.ref)
     ? `"${tipo}" ${c.ref} ${c.label}: es un valor que se toma de otra unidad del módulo de planta compacta (${blq.modelo}) y no se modifica — dejalo como está y, si con ese valor algo no se cumple, aclaralo en tu respuesta`
     : `"${tipo}" ${c.ref} ${c.label}: es una dimensión fija de fábrica de la planta compacta (${blq.modelo}) y no se modifica — dejala como está y, si con ese valor algo no se cumple, aclaralo en tu respuesta`;
@@ -20034,6 +20085,7 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario, op) {
   // Guarda el mensaje del usuario ya, antes de esperar la respuesta de la IA
   // (ver mismo comentario en procesosChatSend) — así no se pierde si la IA
   // tarda/falla o el usuario cambia de proyecto mientras tanto.
+  const previo = procesosBorradorIAFoto(hPrev);   // cómo estaba antes de este pedido, para poder deshacer
   procesosSaveProyecto({ diseno_data: ddPrev }, p).catch(()=>{});
   try {
     const apiKey = getApiKey();
@@ -20057,10 +20109,11 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario, op) {
       return `${c.ref} | ${c.label}${c.claveLibre ? ' [símbolo ' + c.claveLibre + ']' : ''}${c.unidad ? ' (' + c.unidad + ')' : ''} | ${c.isFormula ? 'fórmula: ' + contenido : 'dato editable'} | valor actual: ${procesosStep2ValorTexto(val)}${extra ? ' | ' + extra : ''}`;
     }).join('\n');
     const hActual = ddPrev.hojas[nombre] || {};
-    const consulta = !op.parsed && procesosModoConsulta(p);   // "consultame antes": la respuesta queda como propuesta
+    const consulta = !op.parsed && procesosModoConsulta(p);   // "una por una": se le piden todas las decisiones con su motivo
     const pcFijas = msgOverride != null ? procesosPCFijas(nombre, hActual) : null; // pedido del sistema sobre una unidad con modelo aplicado: sus dimensiones no se tocan (lo que el usuario escribe en el chat sí puede cambiarlas)
     _procesosStep2Bloqueadas = pcFijas;
-    _procesosStep2Fijados = (!op.parsed && (esAuto || !consulta)) ? procesosFijados(hActual) : null;   // lo fijado no lo cambia la IA; en una charla en modo consulta puede proponerlo (se ve marcado y lo decide el diseñador)
+    _procesosStep2Fijados = op.parsed ? null : new Set([...procesosFijados(hActual), ...(msgOverride != null ? procesosManuales(hActual) : [])]);   // lo fijado no lo cambia la IA; lo escrito a mano, tampoco en un pedido general
+    if (_procesosStep2Fijados && msgOverride != null) _procesosStep2Fijados.aMano = new Set(procesosManuales(hActual).filter(r => !procesosFijados(hActual).has(r)));
     let parsed = op.parsed || null;
     if (!op.parsed) {   // (al aplicar una propuesta aprobada no se vuelve a consultar a la IA)
     const historialPrevio = (hPrev.chat || []).slice(0, -1).map(m => `${m.role === 'user' ? 'Usuario' : 'Asistente'}: ${m.content}`).join('\n');
@@ -20207,19 +20260,6 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario, op) {
     if (!Array.isArray(parsed.acciones)) parsed.acciones = [];
     if (parsed.leccion_aprendida) procesosStep2PendingLeccion = { hoja: nombre, texto: parsed.leccion_aprendida };
 
-    if (consulta) {   // no se aplica nada: queda como propuesta (o solo como respuesta, si no propone cambios)
-      if (avisoModulo) parsed.reply = (parsed.reply || '') + avisoModulo;
-      await procesosPropuestaRecibir(nombre, p, hPrev, parsed, { esAuto });
-      if (procesosCurrentProyecto === p) {
-        document.getElementById(statusId) && (document.getElementById(statusId).innerHTML = '');
-        procesosStep2RenderHojaPanel();
-        const card = document.getElementById('ps2-propuesta'); if (card && (esAuto || (parsed.acciones || []).length)) card.scrollIntoView({ block: 'nearest' });
-        const conPropuesta = !!(((p.diseno_data || {}).hojas || {})[nombre] || {}).propuesta;
-        if (conPropuesta && (esAuto || (parsed.acciones || []).length || (parsed.estructura || []).length)) { _procesosStep2ChatEnviando[nombre] = false; procesosPopAbrir('unidad', nombre); }
-      }
-      return true;
-    }
-
     // Hoja libre: la IA también puede cambiar la ESTRUCTURA (agregar/editar/quitar filas y fórmulas)
     let avisoEstructura = '';
     if (hActual.libre && Array.isArray(parsed.estructura) && parsed.estructura.length) {
@@ -20279,7 +20319,7 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario, op) {
     // pensar su respuesta: datos que cambió ella + resultados que se
     // recalcularon por eso. Sirve para comparar con lo que dice el texto.
     const fmtV = v => { const t = procesosStep2ValorTexto(v); return typeof t === 'number' ? String(procesosFormatearNumero(t)) : String(t == null || t === '' ? '(vacío)' : t); };
-    const cambiosDatos = [], cambiosResultados = [];
+    const cambiosDatos = [], cambiosResultados = [], antesIA = {};
     model.cells.forEach(c => {
       const antes = valoresPrompt[c.ref];
       const despues = hf.getCellValue({ sheet: 0, row: c.row, col: c.col });
@@ -20289,6 +20329,7 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario, op) {
       if (!cambio) return;
       const linea = `• ${c.ref} ${c.label}: ${fmtV(antes)} → ${fmtV(despues)}${c.unidad ? ' ' + c.unidad : ''}`;
       (c.isFormula ? cambiosResultados : cambiosDatos).push(linea);
+      if (!c.isFormula || celdasForzadas.has(c.ref)) antesIA[c.ref] = fmtV(antes);
     });
     const diffTxt = (cambiosDatos.length || cambiosResultados.length)
       ? '\n\n📊 Lo que quedó realmente en la planilla:' +
@@ -20340,7 +20381,12 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario, op) {
     // siempre cae en el proyecto correcto y nunca se mezcla con otro.
     const dd = Object.assign({}, p.diseno_data);
     dd.hojas = Object.assign({}, dd.hojas);
-    const h = Object.assign({}, dd.hojas[nombre], hPrev, { valores: nuevosValores, celdasForzadas: celdasForzadasFinal, formulas: formulasNuevas, motivos: nuevosMotivos, chequeoReq: (dd.hojas[nombre] || {}).chequeoReq || hPrev.chequeoReq, confirmada: false });
+    const h = Object.assign({}, dd.hojas[nombre], hPrev, { valores: nuevosValores, celdasForzadas: celdasForzadasFinal, formulas: formulasNuevas, motivos: nuevosMotivos, chequeoReq: (dd.hojas[nombre] || {}).chequeoReq || hPrev.chequeoReq });
+    Object.keys(formulasAplicadas).forEach(r => { antesIA[r] = fmtV(valoresPrompt[r]); });
+    const huboCambios = Object.keys(antesIA).length > 0 || !!avisoEstructura;
+    h.confirmada = huboCambios ? false : !!hPrev.confirmada;   // preguntar algo no desconfirma la unidad
+    if (huboCambios) procesosBorradorIAAnotar(h, previo, antesIA, !!avisoEstructura);
+    else if (msgOverride != null && !parsed.acciones.length) h.autoCompletado = previo.conIA;   // la IA no devolvió valores
     if (op.parsed) {   // propuesta aprobada: se cierra y quedan los candados que eligió el diseñador
       delete h.propuesta; h.autoCompletado = true;
       h.fijados = ((op.antes || {}).fijados || []).slice(); h.fijadosForzo = ((op.antes || {}).fijadosForzo || []).slice();
@@ -20358,6 +20404,7 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario, op) {
     return true;
   } catch (e) {
     procesosStep2State.ultimoErrorChat = { nombre, msg: e.message };
+    if (msgOverride != null && !previo.conIA) await procesosStep2GuardarSinDesconfirmar(nombre, x => { x.autoCompletado = false; }, p).catch(() => {});
     if (procesosCurrentProyecto === p) showMsg(statusId, 'error', '✕ ' + e.message);
     return false;
   } finally {
@@ -20614,6 +20661,7 @@ async function procesosStep2GuardarHoja(nombre) {
     dd.hojas = Object.assign({}, dd.hojas);
     const h = Object.assign({ seleccionada: true, valores: {}, chat: [] }, dd.hojas[nombre]);
     h.confirmada = true;
+    delete h.borradorIA;
     h.confirmada_at = new Date().toISOString();
     h.valoresConEtiqueta = valoresConEtiqueta;
     h.criteriosAlGuardar = procesosCriteriosTxt(p);
@@ -21841,7 +21889,7 @@ async function procesosCatDatosAlPaso2(etapa) {
       hechas.push(u);
     }
     if (!hechas.length) throw new Error('No se pudo calcular ninguno de esos valores en la planilla.');
-    await procesosP3Mutar(p, etapa, e => { e.datosCalc = null; e.nota = `Los datos quedaron como propuesta en el Paso 2 de: ${hechas.join(', ')}. Todavía no cambió ningún cálculo: abrí la unidad, mirá cómo quedan los resultados y aplicá. Después guardá la unidad, y acá vas a ver qué cambió en los equipos.${afuera.length ? '\nNo entraron: ' + afuera.join(', ') + '.' : ''}`; });
+    await procesosP3Mutar(p, etapa, e => { e.datosCalc = null; e.nota = `Los datos quedaron como propuesta en el Paso 2 de: ${hechas.join(', ')}. Al abrir cada unidad se cargan en la hoja como borrador: mirá los resultados y confirmá, o deshacé. Después, acá vas a ver qué cambió en los equipos.${afuera.length ? '\nNo entraron: ' + afuera.join(', ') + '.' : ''}`; });
     if (procesosCurrentProyecto === p) renderProcesosStepContent();
   } catch (e) { if (procesosCurrentProyecto === p) showMsg(statusId, 'error', '✕ ' + e.message); }
 }
