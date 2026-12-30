@@ -1,4 +1,4 @@
-const CACHE = 'maia-v11';
+const CACHE = 'maia-v0';
 const ASSETS = [
   './',
   './index.html',

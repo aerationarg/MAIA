@@ -6,7 +6,7 @@
   // ── Versión de MAIA y aviso de actualización ──
   // La versión vive SOLO acá. Va arriba de todo para que el chequeo la lea sin bajar la página entera.
   // Este bloque va aparte del código de la app: aunque aquel falle, se puede actualizar igual.
-  const APP_VERSION = "v.11";
+  const APP_VERSION = "v.0";
 
   // Se compara lo cargado (APP_VERSION) contra lo publicado (la misma constante en el HTML recién bajado).
   // No se guarda nada en el navegador.
@@ -13851,13 +13851,104 @@ function procesosStep2NecesitaConexiones(p, nombre) {
   return (p.diseno_data?.mapeos || {})[nombre] === undefined || procesosStep2ConexionesDesactualizadas(p, nombre);
 }
 
+// ── Guía fija de cada hoja de la planilla PIA: la IA no tiene que deducir cómo se diseña cada unidad ──
+// Las celdas se buscan por el comienzo de su etiqueta (no por posición). Si cambian las hojas de la planilla, se actualiza acá.
+// No lleva números: los rangos salen de cada celda de la planilla.
+const PROC_PIA_GUIA_AIRE = {
+  decide: ['equipo de aireacion', 'oxigeno por kg de dbo', 'oxigeno por kg de ntk', 'credito por desnitrificacion', 'oxigeno disuelto a mantener', 'factor alfa', 'horas de aireacion', 'eficiencia del difusor', 'caudal por difusor', 'aire adoptado', 'rendimiento del aireador', 'potencia adoptada', 'potencia de mezcla por m3'],
+  verificar: ['sor verano', 'aire necesario', 'cantidad de difusores', 'densidad de difusores', 'potencia necesaria', 'potencia de mezcla requerida'],
+  criterio: 'Aire: primero el equipo de aireación (con difusores suma al soplante; con aireador no). El aire adoptado se deja vacío si alcanza con el necesario.'
+};
+const PROC_PIA_GUIA = {
+  'Pozo de bombeo': { calcula: 'el volumen útil del pozo, sus medidas y los arranques de las bombas',
+    decide: ['forma del pozo', 'trh a qpico', 'h min', 'h canasto', 'volumen util adoptado', 'largo', 'ancho', 'diametro', 'h acometida', 'cant de arranques'],
+    verificar: ['margen', 'trh c/ margen', 'caudal max que puedo sacar', 'relacion alto'],
+    criterio: 'El TRH a caudal pico da el volumen útil; adoptá un volumen igual o mayor y después las medidas según la forma. Lo que se puede bombear por hora tiene que superar el caudal pico.' },
+  'Cámara desengrasadora': { calcula: 'el volumen de la cámara', decide: ['trh'], verificar: ['volumen util'], criterio: 'Solo se elige el tiempo de residencia.' },
+  'Ecualizador': { calcula: 'el volumen que hace falta según cómo entra el caudal hora por hora, las medidas y la mezcla',
+    decide: ['perfil del efluente', 'horas de descarga', 'forma del tanque', 'como se mezcla', 'margen', 'largo', 'ancho', 'diametro', 'borde libre', 'altura minima', 'densidad de potencia adoptada', 'caudal de aire por m3', 'caudal de aire adoptado'],
+    verificar: ['volumen minimo requerido', 'volumen adoptado', 'trh a caudal', 'altura util', 'potencia estimada', 'caudal de aire al ecualizador'],
+    criterio: 'El perfil horario es un dato del cliente: si no lo hay, elegí el perfil que más se parezca y aclaralo como supuesto. No cargues el caudal hora por hora salvo que el usuario dé los datos.' },
+  'DAF': { calcula: 'el balance de caudal del DAF', decide: ['q barros', 'q salida'], verificar: ['q descarga'], criterio: 'El dimensionado del equipo lo da el proveedor.' },
+  'Coag-Floc': { calcula: 'los tanques de coagulación y floculación y la dosificación',
+    decide: ['forma de los tanques', '¿lleva coagulador', '¿lleva floculador', 'tiempo de retencion', 'largo', 'ancho', 'diametro', 'densidad coagulante', 'densidad floculante', 'volumen del tanque almacenamiento', 'horas de trabajo bomba'],
+    verificar: ['volumen util tanque', 'volumen util de tanque', 'altura total', 'caudal de coagulante', 'caudal de floculante', 'rellenar el tanque', 'potencia agitador'],
+    criterio: 'Las dosis salen de un ensayo de jarras: si no hay ensayo, aclará que son supuestas.' },
+  'Anóxico': { calcula: 'el tanque anóxico y su mezcla',
+    decide: ['forma del tanque', 'volumen util', 'borde libre', 'largo', 'ancho', 'diametro', 'densidad de potencia de diseno', 'potencia adoptada del agitador', 'velocidad de mezcla'],
+    verificar: ['altura', 'potencia de mezcla necesaria', 'densidad de potencia que queda', 'verificacion de mezcla'],
+    criterio: 'El volumen se toma como fracción del reactor biológico que sigue (mirá su volumen adoptado); después se controla la mezcla.' },
+  'LA': { calcula: 'el reactor de lodos activados: volumen, medidas, lodos, recirculación, purga y aire', aire: true,
+    decide: ['forma del reactor', 'solidos suspendidos volatiles', 'edad celular', 'coeficiente produccion (', 'coeficiente destruccion', 'relacion volatiles', 'volumen adoptado', 'tasa max', 'constante de semisaturacion', 'largo', 'ancho', 'diametro', 'altura', 'borde libre', 'fraccion inerte', 'concentracion sedimentador'],
+    verificar: ['volumen calculo', 'volumen minimo por monod', 'resultado de la verificacion', 'trh', 'carga volumica', 'carga masica', 'tasa de recirculacion', 'tasa de purga'],
+    criterio: 'Fijá sólidos y edad de lodo, mirá el volumen calculado y el mínimo por Monod, y adoptá un volumen que cubra los dos; recién ahí las medidas. Las cargas y el TRH tienen que quedar en rango.' },
+  'MBBR': { calcula: 'el reactor MBBR: volumen, carrier, lodos, purga y aire', aire: true,
+    decide: ['forma del reactor', 'solidos suspendidos volatiles', 'edad celular', 'coeficiente produccion (', 'coeficiente destruccion', 'relacion volatiles', 'volumen adoptado', 'tasa max', 'constante de semisaturacion', 'altura', 'largo', 'ancho', 'diametro', 'fraccion inerte', 'concentracion sedimentador', 'remocion por m2', 'superficie especifica'],
+    verificar: ['volumen calculo', 'volumen minimo por monod', 'resultado de la verificacion', 'carga volumica', 'retencion hidraulica', 'm2 requeridos', 'm3 requeridos', '% llenado'],
+    criterio: 'La superficie específica es la del modelo de carrier elegido (dato del fabricante, no la inventes). El llenado de carrier tiene que quedar en rango; si no, cambiá el volumen adoptado.' },
+  'MBR': { calcula: 'el reactor MBR, las membranas, su cámara y el aire', aire: true,
+    decide: ['solidos suspendidos volatiles', 'edad celular', 'coeficiente produccion (', 'coeficiente destruccion', 'relacion volatiles', 'volumen adoptado', 'tasa max', 'constante de semisaturacion', 'altura', 'largo total', 'ancho total', 'fraccion inerte', 'sst en la camara', 'flux', 'modelo de membrana', 'modelo elegido', 'cantidad de unidades', 'cantidad de cartuchos', 'superficie de cada modulo', 'alto del modulo', 'ancho del modulo', 'largo del modulo', 'distancia unidad', 'adopto distancia', 'espacio para bombas', 'aire requerido por cartucho', 'preaireacion', 'aire de membranas adoptado'],
+    verificar: ['volumen calculo', 'volumen minimo por monod', 'carga masica', 'superficie total de membrana requerido', 'superficie total de membranas', 'tasa de recirculacion', 'volumen camara', 'aire de membranas necesario'],
+    criterio: 'Los datos del módulo (superficie, medidas, aire por cartucho) son de catálogo: no los inventes. La superficie de membranas puesta tiene que cubrir la requerida.' },
+  'SBR': { calcula: 'el reactor SBR: ciclos, medidas, volúmenes, lodos, sedimentación y aire', aire: true,
+    decide: ['forma del reactor', 'numero de ciclos', 'altura del ciclo', 'diametro', 'largo', 'ancho', 'multiplicando de altura', 'altura util', 'altura residual', 'borde libre', 'altura total', 'concentracion max', 'relacion volatiles', 'coeficiente produccion teorico', 'edad media', 'coeficiente destruccion', 'concentracion sedimentados'],
+    verificar: ['superficie necesaria', 'superficie adoptada', 'carga volumica', 'carga masica', 'relacion manto', 'ivl', 'concentracion de equilibrio', 'autonomia'],
+    criterio: 'La superficie adoptada no puede quedar por debajo de la necesaria, y el manto de barros tiene que entrar en la altura residual. En el aire, las horas son solo las de aireación.' },
+  'Sed 2°': { calcula: 'el sedimentador secundario',
+    decide: ['forma del sedimentador', 'carga superficial', 'carga de solidos', 'tiempo medio de residencia a caudal de disen', 'superficie adoptada', 'diametro externo'],
+    verificar: ['superficie del sedimentador', 'diametro interno', 'profundidad', 'velocidad ascensional', 'tiempo medio de residencia a caudal pico', 'tiempo medio de residencia a caudal promedio'],
+    criterio: 'La carga superficial da la superficie; adoptá una igual o mayor y controlá velocidades y tiempos a caudal promedio y pico.' },
+  'Sed 3°': { calcula: 'el sedimentador terciario',
+    decide: ['forma del sedimentador', 'carga superficial', 'tiempo medio de residencia a caudal de disen', 'superficie adoptada', 'diametro externo'],
+    verificar: ['superficie del sedimentador', 'diametro interno', 'profundidad', 'velocidad ascensional', 'tiempo medio de residencia a caudal pico'],
+    criterio: 'No recibe licor de mezcla: no se verifica por carga de sólidos.' },
+  'Desinfección': { calcula: 'la cámara de contacto y la bomba dosificadora de cloro',
+    decide: ['tiempo residencia caudal', 'largo', 'ancho', 'altura util', 'altura total', 'cantidad deseada de cloro', 'concentracion de cloro', 'dilucion'],
+    verificar: ['volumen camara', 'volumen util seleccionado', 'tiempo de retencion real', 'caudal bomba'],
+    criterio: 'El volumen útil elegido tiene que dar el tiempo de contacto a caudal pico.' },
+  'Digestor': { calcula: 'el volumen del digestor de lodos y su aire',
+    decide: ['dbo efluente', 'temperatura (', 'edad celular', 'coeficiente destruccion', 'tiempo de retencion hidraulico', 'solids retention', 'remocion de volatiles', 'concentracion', 'volumen adoptado', '¿como se airea', 'oxigeno disuelto', 'aire adoptado'],
+    verificar: ['volumen del digestor', 'sst a disponer', 'caudal de lodos', 'aire necesario', 'potencia de aireacion'],
+    criterio: 'La concentración depende de qué lodo llega. Los lodos vienen solos de las unidades de adelante.' },
+  'Deshidratación': { calcula: 'la capacidad del equipo de deshidratación', decide: ['% solidos'], verificar: ['kg de solidos', 'hs de operacion', 'equipo'], criterio: 'El equipo se elige con el usuario.' },
+  'Químicos': { calcula: 'las bombas de coagulante y floculante y el polímero para lodos',
+    decide: ['dosis floculante', 'concentracion a la que se prepara', 'dosis requerida', 'concentracion del coagulante', 'densidad del coagulante', 'kg de polimero por tn'],
+    verificar: ['caudal de bomba', 'l/h de coagulante', 'kg de coagulante'], criterio: 'Las dosis salen de ensayos: sin ensayo, aclará que son supuestas.' },
+  'Lodos': { calcula: 'los sólidos a deshidratar y el caudal de lodo', decide: ['eficiencia remocion', 'horas trabajo', 'concentracion lodo', 'densidad lodo'], verificar: ['sst deshidratar', 'capacidad de tratamiento', 'caudal de lodo'], criterio: '' },
+  'Nutrientes': { calcula: 'si hay que dosificar fósforo, hierro o nitrógeno', decide: ['solucion de cloruro', 'densidad de cloruro', 'concentracion (%)', 'densidad'], verificar: ['fosforo en exceso', 'nitrogeno en exceso', 'consumo de cloruro', 'consumo urea'], criterio: 'Solo se eligen los productos; si el exceso es negativo hay que dosificar.' },
+  'Neutralización': { calcula: 'el consumo de ácido o base', decide: ['¿que se dosifica', 'ph salida', 'acido', 'base', 'concentracion comercial', 'factor de seguridad'], verificar: ['ph entrada', 'consumo', 'caudal a dosificar', 'con factor'], criterio: '' },
+  'Lagunas': { calcula: 'las lagunas según el método elegido',
+    decide: ['tipo de laguna', 't° (', 'profundidad', 'retention time', 'transfert coeff', 'temperature coeff', 'temperature (', 'volatile susp', 'coeficiente'],
+    verificar: ['volumen', 'area', 'dbos', '% remocion', 'soluble bod', 'total bod', 'total efficiency'], criterio: 'Se diseña un solo método: el del tipo de laguna elegido. La temperatura es la del lugar en invierno.' },
+  'Lecho': { calcula: 'el lecho percolador', decide: ['¿con recirculacion', 'k', 'a (', 'h (', 't (', 'theta', 's (', 'n', 'r'], verificar: ['q (', 'so (', 'e (', 'cv'], criterio: 'La altura del lecho tiene un máximo y la carga volumétrica no puede pasarse del límite de la hoja.' },
+  'Requerimiento de aire': { calcula: 'el aire de todas las unidades y los soplantes',
+    decide: ['temperatura ambiente', 'temperatura del efluente', 'altitud', 'factor beta', 'saturacion de oxigeno', '¿recirculacion o skimmer', 'airlift de recirculacion', 'otros (', 'sumergencia del digestor', 'renglon', 'soplante'],
+    verificar: ['total de aire', 'sumergencia maxima'],
+    criterio: 'Cada unidad se asigna a un soplante; unidades con sumergencias muy distintas conviene separarlas. Cada soplante lleva configuración (1, 1+1 o 2+1) y un caudal adoptado.' }
+};
+const procesosPIAGuiaEs = (etiqueta, clave) => { const k = procesosNormTxt(clave), t = procesosNormTxt(etiqueta); return k.length > 2 ? t.startsWith(k) : t.split(' ')[0] === k; };   // claves muy cortas (k, A, H...): solo la palabra entera
+function procesosPIAGuiaTxt(nombre, h, model) {
+  if (!procesosEsPlanillaPIA() || !model || (h && (h.libre || h.modoCalculo))) return '';
+  const g = PROC_PIA_GUIA[String((h && h.hojaBase) || nombre).replace(/ [23]$/, '')]; if (!g) return '';
+  const fuera = new Set([...procesosOcultasDe(nombre), ...procesosFilasDeOtraOpcion(nombre)]);
+  const lista = (claves, soloDato) => [...new Set(claves.flatMap(k => model.cells.filter(c => !fuera.has(c.ref) && (!soloDato || !c.isFormula || c.adoptada || c.pia) && procesosPIAGuiaEs(c.label, k))))]
+    .map(c => `${c.ref} ${c.label}`).join('; ');
+  const partes = [g].concat(g.aire ? [PROC_PIA_GUIA_AIRE] : []);
+  const decide = lista(partes.flatMap(x => x.decide), true), verificar = lista(partes.flatMap(x => x.verificar), false);
+  return '\n\nGUÍA DE ESTA HOJA DE LA PLANILLA (fija; vale más que lo que deduzcas de las etiquetas):\n- Calcula ' + g.calcula + '.'
+    + (decide ? '\n- Se decide, en este orden: ' + decide + '.' : '') + (verificar ? '\n- Después se verifica: ' + verificar + '.' : '')
+    + partes.map(x => x.criterio ? '\n- ' + x.criterio : '').join('')
+    + '\n- Las celdas calculadas (caudales, cargas y todo lo que viene del tren o de Bases de diseño) ya están conectadas por la planilla: no las pises con un número. La DBO de salida la fija Bases de diseño según la normativa; se cambia solo si el usuario lo pide.'
+    + '\n- Las celdas que aclaran "Vacío = …" se dejan vacías salvo que haya un motivo.'
+    + '\n- Usá los rangos que trae cada celda; si una no trae rango, decí que el valor es un supuesto.';
+}
 async function procesosStep2SugerirMapeosUnidad(nombre) {
   const p = procesosCurrentProyecto;
   const statusId = 'procesos-step2-chat-status';
   showMsg(statusId, 'loading', 'Armando las conexiones de esta unidad...');
   try {
-    const apiKey = getApiKey();
-    if (!apiKey) throw new Error('API key no disponible.');
+    const apiKey = getApiKey(), pia = procesosEsPlanillaPIA();
+    if (!apiKey && !pia) throw new Error('API key no disponible.');
     procesosStep2GetHF(nombre);
     const model = procesosStep2State.hojaModels[nombre];
     if (!model) throw new Error('No se pudo leer la hoja de esta unidad.');
@@ -13879,6 +13970,18 @@ async function procesosStep2SugerirMapeosUnidad(nombre) {
     if (esAux && hUnidad.etapaAsociada && hUnidad.etapaAsociada !== nombre) {
       hojasCand.push(hUnidad.etapaAsociada);
       nombresCorr = nombresCorr.concat(dd.hojas[hUnidad.etapaAsociada]?.corrientesAsignadas || []);
+    }
+    if (pia) {   // la planilla ya conecta las unidades con sus fórmulas: no se le pregunta a la IA, solo queda lo que sale del balance
+      let conectadas = [];
+      if (!esAux && !entradas.some(e => e.tipo === 'lodos')) {
+        try { await procesosEficienciasCargar(); try { procesosStep2PropagarCadena(nombre); } catch (e) { /* con lo que haya */ } conectadas = procesosBalMapeos(p, nombre, [], procesosBalanceCalcular(p, procesosBalEficiencias())).mapeos; }
+        catch (e) { console.warn('No se pudo conectar con el balance:', e.message); }
+      }
+      dd.mapeos = Object.assign({}, dd.mapeos, { [nombre]: conectadas });
+      dd.hojas[nombre] = Object.assign({}, hUnidad, { mapeosFirma: procesosStep2FirmaConexiones(p, nombre, flujo) });
+      await procesosSaveProyecto({ diseno_data: dd }, p);
+      const el0 = document.getElementById(statusId); if (el0 && procesosCurrentProyecto === p) el0.innerHTML = '';
+      return true;
     }
     nombresCorr = [...new Set(nombresCorr)].filter(n => corrientesProyecto.some(c => c.nombre === n));
     if (!nombresCorr.length) nombresCorr = corrientesProyecto.map(c => c.nombre);
@@ -16032,7 +16135,7 @@ function procesosBloquesDeHoja(nombre) {
 // Filas que son de una opción distinta de la elegida (otra forma, otro sistema de aireación...)
 const procesosFilasDeOtraOpcion = nombre => new Set(procesosBloquesDeHoja(nombre).filter(b => !b.aplica).map(b => b.ref));
 // Los valores "(opcional)" reemplazan un cálculo: en blanco están bien, no son un dato que falte
-const procesosEsOpcional = c => /\(opcional\)/i.test(String(c.label || ''));
+const procesosEsOpcional = c => /\(opcional\b/i.test(String(c.label || '')) || (procesosEsPlanillaPIA() && /vac[ií]o\s*=/i.test(`${c.label || ''} ${c.notas || ''}`));
 const procesosMedidaPendientes = nombre => { const oc = procesosOcultasDe(nombre); return procesosBloquesDeHoja(nombre).filter(b => !b.aplica && !oc.has(b.ref)); };
 // Si cambia la forma (o la mezcla), lo que se había ocultado por la opción anterior vuelve solo
 async function procesosMedidaReponer(nombre) {
@@ -18115,7 +18218,7 @@ async function procesosStep2RevisarYCompletar(nombre, esAuto) {
   const celdasConMapeo = new Set(mapeosHoja.map(m => m.celda));
   const fijadosU = procesosFijados(((p.diseno_data || {}).hojas || {})[nombre]);
   const noAplican = procesosFilasDeOtraOpcion(nombre);
-  const faltantes = model.cells.filter(c => !celdasConMapeo.has(c.ref) && !fijadosU.has(c.ref) && !procesosOcultasDe(nombre).has(c.ref) && !noAplican.has(c.ref) && !procesosEsOpcional(c)).filter(c => procesosStep2CeldaFalta(hf, c));
+  const faltantes = model.cells.filter(c => !celdasConMapeo.has(c.ref) && !fijadosU.has(c.ref) && !procesosOcultasDe(nombre).has(c.ref) && !noAplican.has(c.ref) && !procesosEsOpcional(c) && !(c.isFormula && procesosEsPlanillaPIA())).filter(c => procesosStep2CeldaFalta(hf, c));
   const problemasIniciales = procesosStep2DetectarProblemas(nombre);
   if (!consulta && !faltantes.length && !problemasIniciales.length) { if (!esAuto) alert('No se encontraron datos vacíos, en 0, con error ni resultados fuera de rango para revisar.'); return; }
 
@@ -18128,7 +18231,7 @@ async function procesosStep2RevisarYCompletar(nombre, esAuto) {
   const hojaAhora = (p.diseno_data.hojas || {})[nombre] || {};
   const reqNo = ((hojaAhora.chequeoReq && hojaAhora.chequeoReq.items) || []).map(it => ({ it, r: procesosStep2EvaluarReq(hf, model, it) })).filter(x => x.r.estado === 'no_cumple');
   const partes = [];
-  if (faltantes.length) partes.push('DATOS QUE FALTAN (vacíos, en 0 o con error):\n' + faltantes.map(c => `- ${c.ref} ${c.label}`).join('\n') + '\nCompletalos con los parámetros del Paso 1 donde corresponda, o con un valor razonable dentro del rango normal si no hay una fuente directa. ' + PROC_REGLA_DATOS_PROYECTO + ' ' + PROC_REGLA_DECIDIR + ' Revisá también las celdas calculadas que dieron 0, vacío o error: si son solo una referencia a otra hoja de parámetros base (no un cálculo real combinando datos de esta hoja) y su significado coincide con un dato que ya tenés del Paso 1, reemplazá esa referencia por el dato real.');
+  if (faltantes.length) partes.push('DATOS QUE FALTAN (vacíos, en 0 o con error):\n' + faltantes.map(c => `- ${c.ref} ${c.label}`).join('\n') + '\nCompletalos con los parámetros del Paso 1 donde corresponda, o con un valor razonable dentro del rango normal si no hay una fuente directa. ' + PROC_REGLA_DATOS_PROYECTO + ' ' + PROC_REGLA_DECIDIR + (procesosEsPlanillaPIA() ? '' : ' Revisá también las celdas calculadas que dieron 0, vacío o error: si son solo una referencia a otra hoja de parámetros base (no un cálculo real combinando datos de esta hoja) y su significado coincide con un dato que ya tenés del Paso 1, reemplazá esa referencia por el dato real.'));
   if (problemasIniciales.length) partes.push('RESULTADOS CON ERROR O FUERA DE RANGO (con los valores actuales):\n' + problemasIniciales.map(x => `- ${x.ref} ${x.label}: ${x.tipo === 'error' ? 'da ' + x.valorTxt : x.valorTxt + (x.unidad ? ' ' + x.unidad : '') + ', fuera de su ' + (x.tipo === 'limite' ? 'rango límite' : 'rango normal') + ' (' + x.rango + ')'}`).join('\n'));
   if (reqNo.length) partes.push('REQUERIMIENTOS DEL PLIEGO QUE NO SE CUMPLEN:\n' + reqNo.map(({ it, r }) => `- ${it.requerimiento}: ${r.c.ref} ${r.c.label} = ${procesosFormatearNumero(r.v)}${r.c.unidad ? ' ' + r.c.unidad : ''}, pedido ${procesosStep2ReqRangoTxt(it, model)}`).join('\n'));
   const pcTxt = procesosPCFijasTxt(nombre, hojaAhora, model, hf);
@@ -18560,7 +18663,7 @@ function procesosStep2RenderHojaPanel() {
       <div class="gap"></div>
       ${procesosStep2ConexionesDesactualizadas(p, nombre) ? `<div class="card" style="margin-bottom:8px;border-color:var(--red)"><p class="hint" style="color:var(--red)">⚠ El tren cambió y esta unidad ahora recibe su entrada de otro lado que cuando se armaron sus conexiones — actualizalas para que se alimente de la fuente correcta.</p></div>` : ''}
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:4px">
-      <button class="btn btn-secondary btn-sm" onclick="procesosStep2ActualizarConexiones('${safe}')" style="width:auto;${h.modoCalculo ? 'display:none' : ''}" title="Vuelve a armar qué datos de esta unidad se alimentan solos de la etapa anterior o del Paso 1, según cómo está armado el tren">🔗 Actualizar conexiones</button>
+      <button class="btn btn-secondary btn-sm" onclick="procesosStep2ActualizarConexiones('${safe}')" style="width:auto;${h.modoCalculo || (procesosEsPlanillaPIA() && !procesosStep2ConexionesDesactualizadas(p, nombre)) ? 'display:none' : ''}" title="Vuelve a armar qué datos de esta unidad se alimentan solos de la etapa anterior o del Paso 1, según cómo está armado el tren">🔗 Actualizar conexiones</button>
       <button class="btn btn-secondary btn-sm" style="width:auto;${h.modoCalculo ? 'display:none' : ''}" onclick="procesosStep2RevisarYCompletar('${safe}', false)">${procesosModoConsulta(p) ? '✦ Proponer valores' : '↻ Revisar y completar automáticamente'}</button>
       <button class="btn btn-secondary btn-sm" onclick="procesosStep2BorrarValores('${safe}')" style="width:auto;color:var(--red)" title="Borra los valores definidos de esta unidad para volver a definirla desde cero">🗑 Borrar valores de esta unidad</button>
       <button class="btn btn-secondary btn-sm" onclick="procesosStep2ToggleBalanceUnidad('${safe}')" style="width:auto" title="Resumen de los parámetros que afecta esta unidad: cómo entran y cómo salen">📊 ${(procesosStep2State.balanceAbierto && procesosStep2State.balanceAbierto[nombre]) ? 'Ocultar' : 'Ver'} balance de parámetros</button>
@@ -19742,7 +19845,7 @@ async function procesosStep2ChatSend(nombre, msgOverride, modoUsuario, op) {
     const motivosGuiaTxt = 'CÓMO RESPONDER Y REGISTRAR MOTIVOS:\n- Cada "set" o "buscar_objetivo" tiene que llevar su "motivo" (razón de diseño concreta, con números y celdas): queda guardado junto a la celda.\n- Si el usuario pregunta POR QUÉ una celda tiene cierto valor: (1) si la lista de arriba trae "motivo registrado" para esa celda, citalo; (2) si no lo trae, NO sabés por qué quedó así — rastreá la fórmula y las celdas de las que depende y explicá con las cuentas reales y los números de la lista, aclarando que es una deducción y no la razón original; (3) nunca inventes una justificación ni la presentes como si fuera la razón con la que se fijó el valor.\n- Antes de explicar o justificar un valor, verificá que sea coherente con las demás celdas (ej. un volumen adoptado muy distinto del calculado, un redondeo que no cierra). Si encontrás una inconsistencia o algo que no tiene explicación, decilo claramente y proponé corregirlo, en vez de defenderlo.\n- Si el valor sale de un dato del Paso 1 o de los requerimientos del cliente que trae una referencia a un archivo entre corchetes (ej. [Pliego.pdf — pág. 12]), copiá esa referencia TAL CUAL al final del "motivo": así el usuario puede abrir el archivo en esa página.\n- Si un valor se DEFINE A PARTIR DE OTRA CELDA (un volumen que es un % del de otra unidad, un múltiplo o cociente de otro dato, un valor que tiene que ser igual al de otra celda), NO calcules el número y lo fijes con "set": usá la acción "formula" con la ecuación (ej. =0.25*\'Reactor biológico LA\'!C5 o =0.25*C7), así se actualiza solo si esa otra celda cambia. Usá "set" solo para datos que se adoptan por sí mismos, sin depender de otra celda.\n- Si en tu "reply" decís que conviene VINCULAR o fijar una celda a otra celda o unidad (por ejemplo "conviene dejar el volumen vinculado al del reactor"), HACELO en esta misma respuesta con la acción "formula": no lo dejes como una sugerencia para después.\n- Si el usuario solo pregunta o pide una explicación, no cambies nada (acciones vacías).\n\n';
     const plantaCompactaTxt = await procesosPCPromptTxt(nombre, hActual);
     const prompt = procesosPromptFill(templateStep2Chat, { nombre, estadoActual, motivosGuiaTxt, plantaCompactaTxt, requerimientosTxt: procesosRequerimientosDisenoTxt(p, 'unidad'), reqTrenTxt: procesosRequerimientoTrenTxt(p), resumenCampos: procesosResumenCampos(p), materialGeometriaUnidadTxt, corrientesEtapaTxt, grupoTxt: grupoTxt + otrasUnidadesTxt, criteriosTxt, plantasCompactasTxt, archivosProyectoTxt, leccionesTxt, chatGeneralTxt, fichasTxt, historialTxt, msg, precisionTxt, libreTxt: hActual.libre ? PROCESOS_LIBRE_CHAT_TXT : PROCESOS_FILAS_PROPIAS_TXT });
-    const contenidoMsg = [...procesosConCache([...criteriosBlocks.map(x=>x.block), ...plantasCompactasBlocks.map(x=>x.block), ...archivosProyectoBlocks.map(x=>x.block)]), { type: 'text', text: prompt + procesosA1PromptExtra(nombre, hPrev, model, hf, consulta, esAuto) }];
+    const contenidoMsg = [...procesosConCache([...criteriosBlocks.map(x=>x.block), ...plantasCompactasBlocks.map(x=>x.block), ...archivosProyectoBlocks.map(x=>x.block)]), { type: 'text', text: prompt + procesosPIAGuiaTxt(nombre, hActual, model) + procesosA1PromptExtra(nombre, hPrev, model, hf, consulta, esAuto) }];
     // Pedidos que arma el sistema (definir valores, corregir pliego): la IA puede PROBAR valores con el cálculo real (probar_valores) las veces que haga falta y recién
     // después aplicarlos (aplicar_cambios). Mensajes que escribe el usuario: una respuesta, con razonamiento; si queda sin aplicar lo que dijo que iba a cambiar, se lo pide.
     const usarLoop = msgOverride != null, MAX_PRUEBAS = 6;
